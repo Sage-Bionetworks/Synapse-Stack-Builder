@@ -6,7 +6,8 @@
       "Type": "AWS::CloudFront::Distribution",
       "DependsOn": [
         "CloudFrontPublicKeyGroup",
-        "OriginAccessControl"
+        "OriginAccessControl",
+        "OriginRequestPolicy"
       ],
       "Properties": {
         "DistributionConfig": {
@@ -31,7 +32,9 @@
               "OPTIONS"
             ],
             "CachePolicyId": "4135ea2d-6df8-44a3-9df3-4b5a84be39ad",
-            "OriginRequestPolicyId": "b689b0a8-53d0-40ab-baf2-68738e2966ac",
+            "OriginRequestPolicyId": {
+              "Ref": "OriginRequestPolicy"
+            },
             "TargetOriginId": "tstdata.sagebase.org",
             "TrustedKeyGroups": [
               {
@@ -88,6 +91,33 @@
           "OriginAccessControlOriginType": "s3",
           "SigningBehavior": "always",
           "SigningProtocol": "sigv4"
+        }
+      }
+    },
+    "OriginRequestPolicy": {
+      "Type": "AWS::CloudFront::OriginRequestPolicy",
+      "Properties": {
+        "OriginRequestPolicyConfig": {
+          "Comment": "S3 response overrides and CORS headers only. X-Amz-* query params must not reach S3: they break OAC signing.",
+          "Name": "tstdata-origin-request-policy",
+          "CookiesConfig": {
+            "CookieBehavior": "none"
+          },
+          "HeadersConfig": {
+            "HeaderBehavior": "whitelist",
+            "Headers": [
+              "Origin",
+              "Access-Control-Request-Method",
+              "Access-Control-Request-Headers"
+            ]
+          },
+          "QueryStringsConfig": {
+            "QueryStringBehavior": "whitelist",
+            "QueryStrings": [
+              "response-content-disposition",
+              "response-content-type"
+            ]
+          }
         }
       }
     },
