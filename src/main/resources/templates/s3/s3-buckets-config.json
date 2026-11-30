@@ -40,7 +40,8 @@
 			"name": "${stack}.discussion.sagebase.org"
 		},
 		{
-			"name": "${stack}.log.sagebase.org"
+			"name": "${stack}.log.sagebase.org",
+			"retentionDays": 2555
 		},
 		{
 			"name": "${stack}.view.snapshots"
@@ -67,6 +68,7 @@
 		},
 		{
 			"name": "${stack}.datawarehouse.sagebase.org",
+			"retentionDays": 2555,
 			"storageClassTransitions": [
 				{
 					"storageClass": "INTELLIGENT_TIERING",
