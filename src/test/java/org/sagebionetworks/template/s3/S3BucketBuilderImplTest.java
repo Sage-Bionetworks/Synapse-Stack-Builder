@@ -966,7 +966,69 @@ public class S3BucketBuilderImplTest {
 		verify(mockCloudFormationClientWrapper).waitForStackToComplete(expectedStackName);
 		verify(mockCloudFormationClientWrapper).describeStack(expectedStackName);
 	}
-	
+
+	// PLFM-10153: Adding a retention rule to an existing bucket that already transitions to intelligent tiering (e.g. the datawarehouse bucket)
+	@Test
+	public void testBuildAllBucketsWithRetentionDaysAndTransitionRuleAndExistingRules() throws InterruptedException {
+
+		S3BucketDescriptor bucket = new S3BucketDescriptor();
+		bucket.setName("${stack}.bucket");
+		bucket.setRetentionDays(2555);
+		bucket.setStorageClassTransitions(Arrays.asList(
+				new S3BucketClassTransition()
+					.withStorageClass(StorageClass.INTELLIGENT_TIERING)
+					.withDays(1)
+		));
+
+		String expectedBucketName = stack + ".bucket";
+
+		when(mockS3Config.getBuckets()).thenReturn(Arrays.asList(bucket));
+		when(mockVelocity.getTemplate(any())).thenReturn(mockTemplate);
+
+		doAnswer(invocation -> {
+			((StringWriter) invocation.getArgument(1)).append("{}");
+			return null;
+		}).when(mockTemplate).merge(any(), any());
+
+		Stack bucketPolicyStack = Stack.builder().build();
+
+		when(mockCloudFormationClientWrapper.describeStack(any())).thenReturn(Optional.of(bucketPolicyStack));
+		when(mockTagsProvider.getStackTags(mockConfig)).thenReturn(Collections.emptyList());
+
+		LifecycleRule existingTransitionRule = allBucketRule(INT_TIERING_TRANSITION_RULE_ID).transitions(Transition.builder().storageClass(StorageClass.INTELLIGENT_TIERING.toString()).days(1).build()).build();
+		LifecycleRule existingAbortRule = allBucketRule(S3BucketBuilderImpl.RULE_ID_ABORT_MULTIPART_UPLOADS).abortIncompleteMultipartUpload(AbortIncompleteMultipartUpload.builder().daysAfterInitiation(S3BucketBuilderImpl.ABORT_MULTIPART_UPLOAD_DAYS).build()).build();
+
+		// Mimics an existing life cycle with an up to date transition rule and no retention rule
+		when(mockS3Client.getBucketLifecycleConfiguration(any(GetBucketLifecycleConfigurationRequest.class))).thenReturn(GetBucketLifecycleConfigurationResponse.builder()
+			.rules(existingTransitionRule, existingAbortRule).build()
+		);
+
+		// Call under test
+		builder.buildAllBuckets();
+
+		verify(mockS3Client).getBucketLifecycleConfiguration(GetBucketLifecycleConfigurationRequest.builder().bucket(expectedBucketName).build());
+		verify(mockS3Client).putBucketLifecycleConfiguration(bucketLifeCycleConfigurationCaptor.capture());
+
+		assertEquals(expectedBucketName, bucketLifeCycleConfigurationCaptor.getValue().bucket());
+
+		BucketLifecycleConfiguration config = bucketLifeCycleConfigurationCaptor.getValue().lifecycleConfiguration();
+
+		assertEquals(3, config.rules().size());
+
+		// The existing rules are preserved untouched
+		assertEquals(existingTransitionRule, config.rules().get(0));
+		assertEquals(existingAbortRule, config.rules().get(1));
+
+		LifecycleRule rule = config.rules().get(2);
+
+		assertEquals(S3BucketBuilderImpl.RULE_ID_RETENTION, rule.id());
+		assertEquals(Integer.valueOf(2555), rule.expiration().days());
+		assertEquals(ExpirationStatus.ENABLED, rule.status());
+		assertNull(rule.prefix());
+		assertNotNull(rule.filter());
+		assertNull(rule.filter().prefix());
+	}
+
 	@Test
 	public void testBuildAllBucketsWithNoRetentionDaysAndExistingRetentionRule() throws InterruptedException {
 
