@@ -125,5 +125,56 @@
 			"Threshold" : 1000000000,
 			"TreatMissingData": "notBreaching"
 		}
+	},
+	## Published by Synapse (AwsKinesisFirehoseBatchClientImpl) when a batch cannot be delivered to any firehose stream,
+	## the metric without dimensions covers all the streams (a copy with the streamName dimension identifies the stream).
+	"${stack}${instance}KinesisFirehoseDeliveryFailureAlarm": {
+		"Type" : "AWS::CloudWatch::Alarm",
+		"Properties" : {
+			"ActionsEnabled" : true,
+			"AlarmActions" : [
+				{"Fn::ImportValue": "${globalResourcesExportPrefix}-NotificationTopic"}
+			],
+			"AlarmDescription" : "Alert when Synapse fails to send a batch of records (e.g. access records, snapshots) to a kinesis firehose stream after all retries.",
+			"AlarmName" : "${stack}-${instance}-Kinesis-Firehose-Delivery-Failure",
+			"ComparisonOperator" : "GreaterThanOrEqualToThreshold",
+			"EvaluationPeriods" : 1,
+			"Period" : 300,
+			"MetricName" : "DeliveryFailure",
+			"Namespace" : "Kinesis Firehose - ${instance}",
+			"Statistic" : "Sum",
+			"Threshold" : 1,
+			"TreatMissingData": "notBreaching"
+		}
 	}
+	#if( $kinesisFirehoseStreams )
+	#foreach( $stream in $kinesisFirehoseStreams )
+	,
+	"${stack}${instance}${stream.name}FirehoseDeliveryToS3FailureAlarm": {
+		"Type" : "AWS::CloudWatch::Alarm",
+		"Properties" : {
+			"ActionsEnabled" : true,
+			"AlarmActions" : [
+				{"Fn::ImportValue": "${globalResourcesExportPrefix}-NotificationTopic"}
+			],
+			"AlarmDescription" : "Alert when the ${stack}${instance}${stream.name} kinesis firehose stream fails to deliver records to S3.",
+			"AlarmName" : "${stack}-${instance}-${stream.name}-Firehose-DeliveryToS3-Failure",
+			"ComparisonOperator" : "LessThanThreshold",
+			"Dimensions" : [
+				{
+					"Name" : "DeliveryStreamName",
+					"Value" : "${stack}${instance}${stream.name}"
+				}
+			],
+			"EvaluationPeriods" : 1,
+			"Period" : 900,
+			"MetricName" : "DeliveryToS3.Success",
+			"Namespace" : "AWS/Firehose",
+			"Statistic" : "Minimum",
+			"Threshold" : 1,
+			"TreatMissingData": "notBreaching"
+		}
+	}
+	#end
+	#end
 #end
