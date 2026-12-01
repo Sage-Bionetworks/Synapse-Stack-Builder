@@ -73,8 +73,55 @@
 							}
 						]
 					}
+				},
+				{
+					"PolicyName":"kinesisWriteErrorLogsPolicy",
+					"PolicyDocument":{
+						"Version":"2012-10-17",
+						"Statement":[
+							{
+								"Effect":"Allow",
+								"Action": [
+									"logs:PutLogEvents"
+								],
+								"Resource": [
+									{
+										"Fn::GetAtt":[
+											"KinesisFirehoseErrorLogGroup",
+											"Arn"
+										]
+									}
+								]
+							}
+						]
+					}
 				}
 			]
+		}
+	},
+	"KinesisFirehoseErrorLogGroup":{
+		"Type":"AWS::Logs::LogGroup",
+		"Properties":{
+			"LogGroupName":"/aws/kinesisfirehose/${stack}-${instance}",
+			"RetentionInDays":365
+		}
+	},
+	"KinesisFirehoseDestinationDeliveryLogStream":{
+		"Type":"AWS::Logs::LogStream",
+		"Properties":{
+			"LogGroupName":{
+				"Ref":"KinesisFirehoseErrorLogGroup"
+			},
+			"LogStreamName":"DestinationDelivery"
+		}
+	},
+	"KinesisFirehoseBackupDeliveryLogStream":{
+		"Type":"AWS::Logs::LogStream",
+		"Properties":{
+			"LogGroupName":{
+				"Ref":"KinesisFirehoseErrorLogGroup"
+			},
+			"LogStreamName":"BackupDelivery"
 		}
 	},
 	"${glueDatabaseName}GlueDatabase": {
@@ -197,6 +244,15 @@
 					"IntervalInSeconds":#if(${stack} == 'prod') ${stream.bufferFlushInterval} #else 60 #end,
 					"SizeInMBs": ${stream.bufferFlushSize}
 				},
+				"CloudWatchLoggingOptions":{
+					"Enabled":true,
+					"LogGroupName":{
+						"Ref":"KinesisFirehoseErrorLogGroup"
+					},
+					"LogStreamName":{
+						"Ref":"KinesisFirehoseDestinationDeliveryLogStream"
+					}
+				},
 				#if( $stream.format == "PARQUET" )
 					"CompressionFormat":"UNCOMPRESSED",
 					"DataFormatConversionConfiguration": {
@@ -253,6 +309,15 @@
 						"BufferingHints":{
 							"IntervalInSeconds": ${stream.bufferFlushInterval},
 							"SizeInMBs": ${stream.bufferFlushSize}
+						},
+						"CloudWatchLoggingOptions":{
+							"Enabled":true,
+							"LogGroupName":{
+								"Ref":"KinesisFirehoseErrorLogGroup"
+							},
+							"LogStreamName":{
+								"Ref":"KinesisFirehoseBackupDeliveryLogStream"
+							}
 						}
 					}
 				#elseif( $stream.format == "JSON" )
