@@ -1069,7 +1069,7 @@ public class RepositoryTemplateBuilderImplTest {
 		JSONObject customResponse = rule.getJSONObject("Action").getJSONObject("Block")
 				.getJSONObject("CustomResponse");
 		assertEquals(429, customResponse.getInt("ResponseCode"));
-		assertEquals("throttle-portal-response-body", customResponse.getString("CustomResponseBodyKey"));
+		assertEquals("throttle-portal-logs-response-body", customResponse.getString("CustomResponseBodyKey"));
 	}
 
 	public static void validateWebAcl(JSONObject resources) {
@@ -1114,7 +1114,7 @@ public class RepositoryTemplateBuilderImplTest {
 		validatePortalThrottleRule(rules.getJSONObject(4), "prod-101-throttle-portal-csp-report", 4,
 				"/Portal/csp-report");
 		assertEquals("{\"reason\":\"limit of 500 calls per 5 minutes\"}", props.getJSONObject("CustomResponseBodies")
-				.getJSONObject("throttle-portal-response-body").getString("Content"));
+				.getJSONObject("throttle-portal-logs-response-body").getString("Content"));
 
 		JSONObject sizeRestrictionsRule = rules.getJSONObject(5);
 		assertEquals("prod-101-size-restrictions-rule", sizeRestrictionsRule.get("Name"));

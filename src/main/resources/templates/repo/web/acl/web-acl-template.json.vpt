@@ -19,7 +19,7 @@
 			        "ContentType": "APPLICATION_JSON",
 			        "Content": "{\"reason\":\"limit of 10,000 calls per 5 minutes\"}"
 			      },
-			      "throttle-portal-response-body": {
+			      "throttle-portal-logs-response-body": {
 			        "ContentType": "APPLICATION_JSON",
 			        "Content": "{\"reason\":\"limit of 500 calls per 5 minutes\"}"
 			      },
@@ -95,7 +95,7 @@
 						  "Block": {
 						    "CustomResponse": {
 						      "ResponseCode": 429,
-						      "CustomResponseBodyKey": "throttle-portal-response-body"
+						      "CustomResponseBodyKey": "throttle-portal-logs-response-body"
 						    }
 						  }
 						},
@@ -113,7 +113,7 @@
 						  "Block": {
 						    "CustomResponse": {
 						      "ResponseCode": 429,
-						      "CustomResponseBodyKey": "throttle-portal-response-body"
+						      "CustomResponseBodyKey": "throttle-portal-logs-response-body"
 						    }
 						  }
 						},
