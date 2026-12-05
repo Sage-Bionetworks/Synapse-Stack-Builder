@@ -542,6 +542,14 @@
 			"oldestMessageInQueueAlarmThresholdSec": 900
 		},
 		{
+			"queueName": "GRID_REPLICA_VALIDATION.fifo",
+			"subscribedTopicNames": [
+			],
+			"messageVisibilityTimeoutSec": 30,
+			"deadLetterQueueMaxFailureCount": 30,
+			"oldestMessageInQueueAlarmThresholdSec": 300
+		},
+		{
 			"queueName": "GRID_REPLICA_CHANGES_VALIDATION",
 			"subscribedTopicNames": [
 				"GRID_REPLICA_CHANGES"
