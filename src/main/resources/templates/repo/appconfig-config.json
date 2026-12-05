@@ -5,7 +5,8 @@
       "appConfigDescription": "Freeform config for toggling experimental mode features",
       "appConfigDefaultConfiguration": {
         "ADD_WIKI_WIDGETS": null,
-        "HOMEPAGE_CHATBOT": null
+        "HOMEPAGE_CHATBOT": null,
+        "DISABLE_ERROR_BOUNDARY_LOGGING": false
       }
     }
   ]
