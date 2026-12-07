@@ -50,6 +50,13 @@ public class S3BucketDescriptor {
 	 */
 	private boolean virusScanEnabled = false;
 
+	/**
+	 * Optional CORS rules. When set, the builder makes the bucket's CORS configuration exactly these rules, replacing
+	 * any others. When null, the builder leaves the bucket's CORS configuration as it is, so CORS set by Synapse at
+	 * runtime or by hand is kept.
+	 */
+	private List<S3CorsRule> corsRules;
+
 	public S3BucketDescriptor() {
 	}
 
@@ -125,9 +132,17 @@ public class S3BucketDescriptor {
 		this.notificationsConfiguration = notificationsConfiguration;
 	}
 
+	public List<S3CorsRule> getCorsRules() {
+		return corsRules;
+	}
+
+	public void setCorsRules(List<S3CorsRule> corsRules) {
+		this.corsRules = corsRules;
+	}
+
 	@Override
 	public int hashCode() {
-		return Objects.hash(devOnly, intArchiveConfiguration, inventoryEnabled, name, notificationsConfiguration, retentionDays,
+		return Objects.hash(corsRules, devOnly, intArchiveConfiguration, inventoryEnabled, name, notificationsConfiguration, retentionDays,
 				storageClassTransitions, tagExpirationConfiguration, virusScanEnabled);
 	}
 
@@ -143,7 +158,7 @@ public class S3BucketDescriptor {
 			return false;
 		}
 		S3BucketDescriptor other = (S3BucketDescriptor) obj;
-		return devOnly == other.devOnly && Objects.equals(intArchiveConfiguration, other.intArchiveConfiguration)
+		return Objects.equals(corsRules, other.corsRules) && devOnly == other.devOnly && Objects.equals(intArchiveConfiguration, other.intArchiveConfiguration)
 				&& inventoryEnabled == other.inventoryEnabled && Objects.equals(name, other.name)
 				&& Objects.equals(notificationsConfiguration, other.notificationsConfiguration)
 				&& Objects.equals(retentionDays, other.retentionDays)
@@ -158,7 +173,7 @@ public class S3BucketDescriptor {
 				+ ", devOnly=" + devOnly + ", storageClassTransitions=" + storageClassTransitions + ", intArchiveConfiguration="
 				+ intArchiveConfiguration + ", tagExpirationConfiguration=" + tagExpirationConfiguration
 				+ ", notificationsConfiguration=" + notificationsConfiguration + ", virusScanEnabled="
-				+ virusScanEnabled + "]";
+				+ virusScanEnabled + ", corsRules=" + corsRules + "]";
 	}
 
 }
