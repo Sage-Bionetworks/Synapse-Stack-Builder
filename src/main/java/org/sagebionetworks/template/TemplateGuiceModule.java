@@ -65,6 +65,8 @@ import org.sagebionetworks.template.repo.RepositoryTemplateBuilder;
 import org.sagebionetworks.template.repo.RepositoryTemplateBuilderImpl;
 import org.sagebionetworks.template.repo.VelocityContextProvider;
 import org.sagebionetworks.template.repo.agent.BedrockAgentContextProvider;
+import org.sagebionetworks.template.repo.agent.BedrockModelAccessBuilder;
+import org.sagebionetworks.template.repo.agent.BedrockModelAccessBuilderImpl;
 import org.sagebionetworks.template.repo.agent.BedrockGridAgentContextProvider;
 import org.sagebionetworks.template.repo.appconfig.AppConfigConfig;
 import org.sagebionetworks.template.repo.appconfig.AppConfigConfigValidator;
@@ -120,6 +122,7 @@ import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
 import software.amazon.awssdk.http.apache.ApacheHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.athena.AthenaClient;
+import software.amazon.awssdk.services.bedrock.BedrockClient;
 import software.amazon.awssdk.services.bedrockagent.BedrockAgentClient;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cognitoidentityprovider.CognitoIdentityProviderClient;
@@ -170,6 +173,7 @@ public class TemplateGuiceModule extends com.google.inject.AbstractModule {
 		bind(ElasticBeanstalkSolutionStackNameProvider.class).to(ElasticBeanstalkSolutionStackNameProviderImpl.class);
 		bind(StackTagsProvider.class).to(StackTagsProviderImpl.class);
 		bind(S3BucketBuilder.class).to(S3BucketBuilderImpl.class);
+		bind(BedrockModelAccessBuilder.class).to(BedrockModelAccessBuilderImpl.class);
 		bind(SesClientWrapper.class).to(SesClientWrapperImpl.class);
 		bind(GlobalResourcesBuilder.class).to(GlobalResourcesBuilderImpl.class);
 		bind(CloudwatchLogsVelocityContextProvider.class).to(CloudwatchLogsVelocityContextProviderImpl.class);
@@ -369,6 +373,11 @@ public class TemplateGuiceModule extends com.google.inject.AbstractModule {
 		return OpenSearchServerlessClient.builder().region(Region.US_EAST_1).build();
 	}
 	
+	@Provides
+	public BedrockClient bedrockClientProvider() {
+		return BedrockClient.builder().region(Region.US_EAST_1).build();
+	}
+
 	@Provides
 	public BedrockAgentClient bedrockAgentClientProvider() {
 		return BedrockAgentClient.builder().region(Region.US_EAST_1).build();

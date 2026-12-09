@@ -59,6 +59,11 @@ public class Constants {
 	// repo
 	public static final String PROPERTY_KEY_STACK = "org.sagebionetworks.stack";
 	public static final String PROPERTY_KEY_INSTANCE = "org.sagebionetworks.instance";
+	/**
+	 * Comma-separated Bedrock base model IDs that the agents call through the Converse API. Must match the
+	 * org.sagebionetworks.agent.model.* inference profiles in Synapse-Repository-Services stack.properties.
+	 */
+	public static final String PROPERTY_KEY_BEDROCK_AGENT_MODEL_IDS = "org.sagebionetworks.bedrock.agent.model.ids";
 	public static final String PROPERTY_KEY_IMAGE_PIPELINE_ARN = "org.sagebionetworks.imagebuilder.pipeline.arn";
 	public static final String PROPERTY_KEY_IMAGE_CENTRAL_ROLE_ARN = "org.sagebionetworks.iam.imagecentral.role.arn";
 
