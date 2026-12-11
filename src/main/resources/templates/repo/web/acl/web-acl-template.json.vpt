@@ -84,9 +84,31 @@
 						}
 					},
 					{
+						"Name": "${stack}-${instance}-throttle-portal-log",
+					    "Priority": 3,
+						"Statement": #parse("templates/repo/web/acl/throttle-portal-log-statement.json"),
+						"Action": { "Count": {} },
+						"VisibilityConfig": {
+						  "SampledRequestsEnabled": true,
+						  "CloudWatchMetricsEnabled": true,
+						  "MetricName": "${stack}${instance}ThrottlePortalLogRule"
+						}
+					},
+					{
+						"Name": "${stack}-${instance}-throttle-portal-csp-report",
+					    "Priority": 4,
+						"Statement": #parse("templates/repo/web/acl/throttle-portal-csp-report-statement.json"),
+						"Action": { "Count": {} },
+						"VisibilityConfig": {
+						  "SampledRequestsEnabled": true,
+						  "CloudWatchMetricsEnabled": true,
+						  "MetricName": "${stack}${instance}ThrottlePortalCspReportRule"
+						}
+					},
+					{
 						"Action": { "Block": {} },
 						"Name": "${stack}-${instance}-size-restrictions-rule",
-						"Priority": 3,
+						"Priority": 5,
 						"Statement": #parse("templates/repo/web/acl/size-restriction-statement.json"),
 						"VisibilityConfig": {
 							"CloudWatchMetricsEnabled": true,
@@ -97,7 +119,7 @@
 					{
 						"Action": { "Block": {} },
 						"Name": "${stack}-${instance}-URI-Query-SQL-Injection-Rule",
-						"Priority": 4,
+						"Priority": 6,
 						"Statement": #parse("templates/repo/web/acl/uri-query-sql-injection-statement.json"),
 						"VisibilityConfig": {
 							"CloudWatchMetricsEnabled": true,
@@ -108,7 +130,7 @@
 					{
 						"Action": { "Block": {} },
 						"Name": "${stack}-${instance}-Body-SQL-Injection-Rule",
-						"Priority": 5,
+						"Priority": 7,
 						"Statement": #parse("templates/repo/web/acl/body-sql-injection-statement.json"),
 						"VisibilityConfig": {
 							"CloudWatchMetricsEnabled": true,
@@ -119,7 +141,7 @@
 					{
 						"Action": { "Block": {} },
 						"Name": "${stack}-${instance}-Header-SQL-Injection-Rule",
-						"Priority": 6,
+						"Priority": 8,
 						"Statement": #parse("templates/repo/web/acl/header-sql-injection-statement.json"),
 						"VisibilityConfig": {
 							"CloudWatchMetricsEnabled": true,
@@ -130,7 +152,7 @@
 					{
 						"Action": { "Block": {} },
 						"Name": "${stack}-${instance}-URI-Query-XSS-Rule",
-						"Priority": 7,
+						"Priority": 9,
 						"Statement": #parse("templates/repo/web/acl/uri-query-xss-statement.json"),
 						"VisibilityConfig": {
 							"CloudWatchMetricsEnabled": true,
@@ -141,7 +163,7 @@
 					{
 						"Action": { "Block": {} },
 						"Name": "${stack}-${instance}-Body-XSS-Rule",
-						"Priority": 8,
+						"Priority": 10,
 						"Statement": #parse("templates/repo/web/acl/body-xss-statement.json"),
 						"VisibilityConfig": {
 							"CloudWatchMetricsEnabled": true,
@@ -152,7 +174,7 @@
 					{
 						"Action": { "Block": {} },
 						"Name": "${stack}-${instance}-Header-XSS-Rule",
-						"Priority": 9,
+						"Priority": 11,
 						"Statement": #parse("templates/repo/web/acl/header-xss-statement.json"),
 						"VisibilityConfig": {
 							"CloudWatchMetricsEnabled": true,
@@ -163,7 +185,7 @@
 					{
 						"Action": { "Block": {} },
 						"Name": "${stack}-${instance}-Path-Traversal-Local-Rule",
-						"Priority": 10,
+						"Priority": 12,
 						"Statement": #parse("templates/repo/web/acl/path-traversal-local-statement.json"),
 						"VisibilityConfig": {
 							"CloudWatchMetricsEnabled": true,
@@ -174,7 +196,7 @@
 					{
 						"Action": { "Count": {} },
 						"Name": "${stack}-${instance}-Path-Traversal-Remote-Rule",
-						"Priority": 11,
+						"Priority": 13,
 						"Statement": #parse("templates/repo/web/acl/path-traversal-remote-statement.json"),
 						"VisibilityConfig": {
 							"CloudWatchMetricsEnabled": true,
@@ -187,7 +209,7 @@
 							${adminRuleAction}
 						},
 						"Name": "${stack}-${instance}-Admin-Access-Rule",
-						"Priority": 12,
+						"Priority": 14,
 						"Statement": #parse("templates/repo/web/acl/admin-access-statement.json"),
 						"VisibilityConfig": {
 							"CloudWatchMetricsEnabled": true,
