@@ -59,6 +59,15 @@ public class RecordToStackMappingTest {
 	}
 
 	@Test
+	public void testBuildWithNonNumericInstance() {
+		// call under test
+		RecordToStackMapping mapping = RecordToStackMapping.builder()
+				.withMapping("requestlist.previews.dev.synapse.org->repo-dev-pvrequestlist-0").build();
+		assertEquals("requestlist-previews-dev-synapse-org", mapping.getRecord().getLongName());
+		assertEquals("repo-dev-pvrequestlist-0", mapping.getTarget());
+	}
+
+	@Test
 	public void testConstructorWithNullMapping() {
 		String message = assertThrows(IllegalArgumentException.class, () -> {
 			RecordToStackMapping.builder().withMapping(null).build();

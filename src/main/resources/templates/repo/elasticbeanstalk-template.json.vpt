@@ -419,6 +419,16 @@
                         "OptionName": "RetentionInDays",
                         "Value": "${cloudwatchLogRetentionInDays}"
                     }
+					## Behind a restricted load balancer the portal cannot rely on its host-based default, which
+					## sends any host it does not know to the production repository.
+					#if (!$environment.isTypeRepositoryOrWorkers() && $loadBalancerIngressSecurityGroup)
+					,
+					{
+						"Namespace": "aws:elasticbeanstalk:application:environment",
+						"OptionName": "org.sagebionetworks.repositoryservice.endpoint",
+						"Value": "https://repo-${stack}-${instance}-${repoBeanstalkNumber}.${stack}.sagebase.org/repo/v1"
+					}
+					#end
 					#if ($environment.isTypeRepositoryOrWorkers())
 					,
 					{

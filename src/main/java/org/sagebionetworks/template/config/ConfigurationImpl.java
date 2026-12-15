@@ -3,6 +3,7 @@ package org.sagebionetworks.template.config;
 import static org.sagebionetworks.template.Constants.CONFIGURATION_BUCKET_TEMPLATE;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_STACK;
 
+import java.util.Optional;
 import java.util.Properties;
 
 import org.sagebionetworks.template.ConfigurationPropertyNotFound;
@@ -47,6 +48,14 @@ public class ConfigurationImpl implements Configuration {
 			throw new ConfigurationPropertyNotFound(key);
 		}
 		return value;
+	}
+
+	@Override
+	public Optional<String> getOptionalProperty(String key) {
+		if (key == null) {
+			throw new IllegalArgumentException("Key cannot be null");
+		}
+		return Optional.ofNullable(props.getProperty(key));
 	}
 
 

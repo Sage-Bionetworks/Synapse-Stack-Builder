@@ -1,5 +1,7 @@
 package org.sagebionetworks.template.config;
 
+import java.util.Optional;
+
 public interface Configuration {
 
 	/**
@@ -16,6 +18,14 @@ public interface Configuration {
 	 * @return
 	 */
 	String getProperty(String key);
+
+	/**
+	 * Get a property value for a key that does not need to be set.
+	 * 
+	 * @param key
+	 * @return The value, or empty when the property is not set.
+	 */
+	Optional<String> getOptionalProperty(String key);
 
 	/**
 	 * For properties that are comma separated lists of values, get the values as

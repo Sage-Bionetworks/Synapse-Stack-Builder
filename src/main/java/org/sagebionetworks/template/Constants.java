@@ -333,6 +333,23 @@ public class Constants {
 	public static final String PROPERTY_KEY_DOCS_SOURCE_BUCKET = "org.sagebionetworks.docs.source";
 	public static final String PROPERTY_KEY_DOCS_DESTINATION_BUCKET = "org.sagebionetworks.docs.destination";
 
+	// Optional inputs that isolate a stack (used by previews); unset keeps every stack as it is.
+	public static final String PROPERTY_KEY_BEANSTALK_EXTRA_PROPERTIES = "org.sagebionetworks.beanstalk.extra.properties";
+	public static final String PROPERTY_KEY_BEANSTALK_LB_INGRESS_SECURITY_GROUP = "org.sagebionetworks.beanstalk.lb.ingress.security.group";
+	public static final String PROPERTY_KEY_BEANSTALK_LB_INGRESS_CODEBUILD_SECURITY_GROUP = "org.sagebionetworks.beanstalk.lb.ingress.codebuild.security.group";
+	public static final String PROPERTY_KEY_PREVIEW_FEATURES = "org.sagebionetworks.preview.features";
+	public static final String PROPERTY_KEY_SECRETS_PER_INSTANCE = "org.sagebionetworks.secrets.per.instance";
+	public static final String PROPERTY_KEY_INSTANCE_SECRET_KEYS_CSV = "org.sagebionetworks.secret.keys.per.instance.csv";
+	public static final String LB_INGRESS_SECURITY_GROUP = "loadBalancerIngressSecurityGroup";
+	public static final String LB_INGRESS_CODEBUILD_SECURITY_GROUP = "loadBalancerIngressCodeBuildSecurityGroup";
+	public static final String INSTANCE_SECRET_KEYS = "instanceSecretKeys";
+	public static final String FEATURE_OPENSEARCH = "opensearch";
+	public static final String FEATURE_BEDROCK = "bedrock";
+	public static final String FEATURE_GRID = "grid";
+	public static final String OPENSEARCH_ENABLED = "openSearchEnabled";
+	public static final String BEDROCK_ENABLED = "bedrockEnabled";
+	public static final String GRID_ENABLED = "gridEnabled";
+
 	// ECS Fargate deployment properties
 	public static final String PROPERTY_KEY_DEPLOYMENT_BEANSTALK_OR_ECS = "org.sagebionetworks.deployment.target";
 	public static final String PROPERTY_KEY_ECS_TASK_CPU = "org.sagebionetworks.ecs.task.cpu";

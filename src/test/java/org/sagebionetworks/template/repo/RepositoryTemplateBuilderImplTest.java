@@ -40,7 +40,10 @@ import static org.sagebionetworks.template.Constants.OAUTH_ENDPOINT;
 import static org.sagebionetworks.template.Constants.OUTPUT_NAME_SUFFIX_REPOSITORY_DB_ENDPOINT;
 import static org.sagebionetworks.template.Constants.PARAMETER_MYSQL_PASSWORD;
 import static org.sagebionetworks.template.Constants.PARAM_KEY_TIME_TO_LIVE;
+import static org.sagebionetworks.template.Constants.PROPERTY_KEY_BEANSTALK_EXTRA_PROPERTIES;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_BEANSTALK_HEALTH_CHECK_URL;
+import static org.sagebionetworks.template.Constants.PROPERTY_KEY_BEANSTALK_LB_INGRESS_CODEBUILD_SECURITY_GROUP;
+import static org.sagebionetworks.template.Constants.PROPERTY_KEY_BEANSTALK_LB_INGRESS_SECURITY_GROUP;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_BEANSTALK_MAX_INSTANCES;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_BEANSTALK_MIN_INSTANCES;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_BEANSTALK_NUMBER;
@@ -64,6 +67,7 @@ import static org.sagebionetworks.template.Constants.PROPERTY_KEY_ENABLE_RDS_ENH
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_IMAGE_PIPELINE_ARN;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_INSTANCE;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_OAUTH_ENDPOINT;
+import static org.sagebionetworks.template.Constants.PROPERTY_KEY_PREVIEW_FEATURES;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_RDS_REPO_SNAPSHOT_IDENTIFIER;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_RDS_TABLES_SNAPSHOT_IDENTIFIERS;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_REPO_RDS_ALLOCATED_STORAGE;
@@ -73,6 +77,7 @@ import static org.sagebionetworks.template.Constants.PROPERTY_KEY_REPO_RDS_MAX_A
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_REPO_RDS_MULTI_AZ;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_REPO_RDS_STORAGE_TYPE;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_REPO_RDS_THROUGHPUT;
+import static org.sagebionetworks.template.Constants.PROPERTY_KEY_REPOSITORY_DATABASE_PASSWORD;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_ROUTE_53_HOSTED_ZONE;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_STACK;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_TABLES_INSTANCE_COUNT;
@@ -98,6 +103,7 @@ import static org.sagebionetworks.template.Constants.VPC_EXPORT_PREFIX;
 import static org.sagebionetworks.template.Constants.VPC_SUBNET_COLOR;
 
 import java.io.StringWriter;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedList;
 import java.util.List;
@@ -2227,5 +2233,562 @@ public class RepositoryTemplateBuilderImplTest {
 		}
 		// The portal does not send emails so it is not given the setting
 		assertFalse(templatesByStackName.get("portal-dev-101-0").contains(optionName));
+	}
+
+	private static final Set<String> OPENSEARCH_RESOURCES = Set.of("SynapseSearchCollection",
+			"SynapseSearchCollectionDataAccessPolicy", "SynapseSearchCollectionEncryptionPolicy",
+			"SynapseSearchCollectionNetworkPolicy", "SynapseSearchIndexDomain", "SynapseSearchIndexBedrockEmbedRole");
+	private static final Set<String> BEDROCK_RESOURCES = Set.of("bedrockAgent", "bedrockAgentRole", "bedrockGridAgent",
+			"bedrockGridAgentRole", "dev101CodeInterpreterExecutionRole", "dev101CustomCodeInterpreter",
+			"dev101CurieMemory", "dev101SynapesRepoWorkersBedrockManagedPolicy");
+	private static final Set<String> GRID_RESOURCES = Set.of("GridApiGatewayAccount", "GridApiGatewayCloudWatchRole",
+			"GridApiGatewaySQSRole", "GridConnectIntegration", "GridConnectIntegrationResponse",
+			"GridConnectRoutResponse", "GridConnectRoute", "GridDefaultIntegration", "GridDefaultIntegrationResponse",
+			"GridDefaultRoutResponse", "GridDefaultRoute", "GridDisconnectIntegration",
+			"GridDisconnectIntegrationResponse", "GridDisconnectRoutResponse", "GridDisconnectRoute",
+			"GridWebsocketApi", "GridWebsocketDeployment", "GridWebsocketLogGroup", "GridWebsocketStage");
+	private static final Set<String> OPENSEARCH_OUTPUTS = Set.of("SynapseSearchIndexDomainEndpoint");
+	private static final Set<String> BEDROCK_OUTPUTS = Set.of("dev101CodeInterpreterId", "dev101CurieMemoryId");
+	private static final Set<String> OPENSEARCH_ACTIONS = Set.of("aoss:*", "es:ESHttpGet", "es:ESHttpPut",
+			"es:ESHttpPost", "es:ESHttpDelete", "es:ESHttpHead", "es:DescribeDomain", "es:DescribeDomainConfig",
+			"iam:PassRole");
+	private static final Set<String> GRID_ACTIONS = Set.of("apigateway:*", "execute-api:*");
+	private static final String INGRESS_SECURITY_GROUP = "sg-0123456789abcdef0";
+	private static final String CODEBUILD_SECURITY_GROUP = "sg-0818ba0f1872103d4";
+
+	/**
+	 * Stub everything a dev build of the shared-resources stack and the three Beanstalk environments reads,
+	 * apart from the database password and the optional inputs.
+	 */
+	private void stubDevBuild() throws InterruptedException {
+		when(config.getProperty(Constants.PROPERTY_KEY_DEPLOYMENT_BEANSTALK_OR_ECS)).thenReturn("BEANSTALK");
+		when(mockTimeToLive.createTimeToLiveParameter()).thenReturn(
+				Optional.of(Parameter.builder().parameterKey(PARAM_KEY_TIME_TO_LIVE).parameterValue("NONE").build()));
+		when(mockStackTagsProvider.getStackTags(config)).thenReturn(expectedTags);
+		when(config.getProperty(PROPERTY_KEY_INSTANCE)).thenReturn(instance);
+		when(config.getProperty(PROPERTY_KEY_VPC_SUBNET_COLOR)).thenReturn(vpcSubnetColor);
+		when(config.getIntegerProperty(PROPERTY_KEY_REPO_RDS_ALLOCATED_STORAGE)).thenReturn(4);
+		when(config.getIntegerProperty(PROPERTY_KEY_REPO_RDS_MAX_ALLOCATED_STORAGE)).thenReturn(8);
+		when(config.getProperty(PROPERTY_KEY_REPO_RDS_INSTANCE_CLASS)).thenReturn("db.t2.small");
+		when(config.getBooleanProperty(PROPERTY_KEY_REPO_RDS_MULTI_AZ)).thenReturn(false);
+		when(config.getProperty(PROPERTY_KEY_REPO_RDS_STORAGE_TYPE)).thenReturn(DatabaseStorageType.standard.name());
+		when(config.getIntegerProperty(PROPERTY_KEY_REPO_RDS_IOPS)).thenReturn(-1);
+		when(config.getIntegerProperty(PROPERTY_KEY_REPO_RDS_THROUGHPUT)).thenReturn(-1);
+		when(config.getIntegerProperty(PROPERTY_KEY_TABLES_RDS_ALLOCATED_STORAGE)).thenReturn(3);
+		when(config.getIntegerProperty(PROPERTY_KEY_TABLES_RDS_MAX_ALLOCATED_STORAGE)).thenReturn(6);
+		when(config.getIntegerProperty(PROPERTY_KEY_TABLES_INSTANCE_COUNT)).thenReturn(1);
+		when(config.getProperty(PROPERTY_KEY_TABLES_RDS_INSTANCE_CLASS)).thenReturn("db.t2.micro");
+		when(config.getProperty(PROPERTY_KEY_TABLES_RDS_STORAGE_TYPE)).thenReturn(DatabaseStorageType.gp3.name());
+		when(config.getIntegerProperty(PROPERTY_KEY_TABLES_RDS_IOPS)).thenReturn(-1);
+		when(config.getIntegerProperty(PROPERTY_KEY_TABLES_RDS_THROUGHPUT)).thenReturn(-1);
+		when(config.getProperty(PROPERTY_KEY_IMAGE_PIPELINE_ARN)).thenReturn(imagePipelineArn);
+		for (EnvironmentType type : EnvironmentType.values()) {
+			when(config.getProperty(PROPERTY_KEY_BEANSTALK_VERSION + type.getShortName()))
+					.thenReturn("version-" + type.getShortName());
+			when(config.getProperty(PROPERTY_KEY_BEANSTALK_HEALTH_CHECK_URL + type.getShortName()))
+					.thenReturn("url-" + type.getShortName());
+			when(config.getProperty(PROPERTY_KEY_BEANSTALK_SSL_ARN + type.getShortName())).thenReturn("the:ssl:arn");
+			when(config.getProperty(PROPERTY_KEY_ROUTE_53_HOSTED_ZONE + type.getShortName()))
+					.thenReturn("dev.sagebase.org");
+		}
+		when(mockArtifactCopy.copyArtifactIfNeeded(any(), any(), anyInt()))
+				.thenReturn(new SourceBundle("bucket", "key-one"));
+		when(config.getProperty((PROPERTY_KEY_OAUTH_ENDPOINT))).thenReturn("https://oauthendpoint");
+		when(config.getProperty(PROPERTY_KEY_EC2_INSTANCE_TYPE)).thenReturn("t2.medium");
+		when(mockSecretBuilder.createSecrets()).thenReturn(secretsSouce);
+		when(mockSecretBuilder.getCMKAlias()).thenReturn(keyAlias);
+		when(mockElasticBeanstalkSolutionStackNameProvider.getSolutionStackName(anyString(), anyString(), anyString()))
+				.thenReturn("fake stack");
+		when(mockCwlContextProvider.getLogDescriptors(any(EnvironmentType.class))).thenReturn(logDescriptors);
+		when(config.getProperty(PROPERTY_KEY_ENABLE_RDS_ENHANCED_MONITORING)).thenReturn("false");
+		when(config.getProperty(PROPERTY_KEY_RDS_REPO_SNAPSHOT_IDENTIFIER)).thenReturn(NOSNAPSHOT);
+		when(config.getCommaSeparatedProperty(PROPERTY_KEY_RDS_TABLES_SNAPSHOT_IDENTIFIERS))
+				.thenReturn(new String[] { NOSNAPSHOT });
+		setupValidBeanstalkConfig();
+		setupDatabaseSubnets();
+		List<String> subnets = Arrays.asList("subnet1", "subnet2", "subnet4");
+		when(mockCloudFormationClientWrapper.getOutput(anyString(), anyString())).thenReturn(String.join(",", subnets));
+		when(mockEc2ClientWrapper.getAvailableSubnetsForInstanceType(anyString(), any())).thenReturn(subnets);
+		configureStack("dev");
+		when(config.getProperty(PROPERTY_KEY_DATA_CDN_PRIVATE_KEY_ID)).thenReturn("CdnPrivateKeyId");
+		when(config.getProperty(SAGEBIO_COGNITO_APP_DISCOVERY_DOCUMENT)).thenReturn("discoveryDocumentUrl");
+		when(config.getProperty(PROPERTY_KEY_DOCUSIGN_API_BASE_PATH)).thenReturn("docusignApiBasePath");
+		when(config.getProperty(PROPERTY_KEY_DOCUSIGN_OAUTH_BASE_PATH)).thenReturn("docusignOauthBasePath");
+		when(mockImageBuilderClient.getLatestImageIdForImagePipelineArn(imagePipelineArn)).thenReturn(imageId);
+	}
+
+	private void stubOptionalInputs(String extraProperties, String features, String ingressSecurityGroup) {
+		when(config.getOptionalProperty(PROPERTY_KEY_BEANSTALK_EXTRA_PROPERTIES))
+				.thenReturn(Optional.ofNullable(extraProperties));
+		when(config.getOptionalProperty(PROPERTY_KEY_PREVIEW_FEATURES)).thenReturn(Optional.ofNullable(features));
+		when(config.getOptionalProperty(PROPERTY_KEY_BEANSTALK_LB_INGRESS_SECURITY_GROUP))
+				.thenReturn(Optional.ofNullable(ingressSecurityGroup));
+	}
+
+	/**
+	 * @return The template of each stack the build deployed, by stack name.
+	 */
+	private Map<String, JSONObject> getDeployedTemplates() {
+		verify(mockCloudFormationClientWrapper, Mockito.atLeastOnce()).createOrUpdateStack(requestCaptor.capture());
+		return requestCaptor.getAllValues().stream().collect(Collectors.toMap(CreateOrUpdateStackRequest::getStackName,
+				r -> new JSONObject(r.getTemplateBody()), (first, last) -> last));
+	}
+
+	/**
+	 * @return The value of every application environment option with the given name.
+	 */
+	private static List<Object> getEnvironmentPropertyValues(JSONObject template, String optionName) {
+		List<Object> values = new ArrayList<>();
+		JSONObject resources = template.getJSONObject("Resources");
+		for (String resourceName : resources.keySet()) {
+			JSONObject resource = resources.getJSONObject(resourceName);
+			if ("AWS::ElasticBeanstalk::ConfigurationTemplate".equals(resource.getString("Type"))) {
+				JSONArray options = resource.getJSONObject("Properties").getJSONArray("OptionSettings");
+				for (int i = 0; i < options.length(); i++) {
+					JSONObject option = options.getJSONObject(i);
+					if ("aws:elasticbeanstalk:application:environment".equals(option.getString("Namespace"))
+							&& optionName.equals(option.getString("OptionName"))) {
+						values.add(option.get("Value"));
+					}
+				}
+			}
+		}
+		return values;
+	}
+
+	private static void assertSimilar(Object expected, Object actual) {
+		boolean similar = expected instanceof JSONArray ? ((JSONArray) expected).similar(actual)
+				: ((JSONObject) expected).similar(actual);
+		assertTrue(similar, () -> "expected: " + expected + " but was: " + actual);
+	}
+
+	private static Set<String> getRepoWorkersPolicyActions(JSONObject sharedTemplate) {
+		JSONArray statements = sharedTemplate.getJSONObject("Resources")
+				.getJSONObject("dev101SynapesRepoWorkersServiceManagedPolicy").getJSONObject("Properties")
+				.getJSONObject("PolicyDocument").getJSONArray("Statement");
+		Set<String> actions = new java.util.HashSet<>();
+		for (int i = 0; i < statements.length(); i++) {
+			Object action = statements.getJSONObject(i).get("Action");
+			if (action instanceof JSONArray) {
+				((JSONArray) action).forEach(a -> actions.add((String) a));
+			} else {
+				actions.add((String) action);
+			}
+		}
+		return actions;
+	}
+
+	/**
+	 * Assert that the shared-resources template holds the resources, outputs and permissions of exactly the
+	 * given features.
+	 */
+	private static void assertFeatures(JSONObject sharedTemplate, boolean openSearch, boolean bedrock, boolean grid) {
+		Set<String> resources = sharedTemplate.getJSONObject("Resources").keySet();
+		Set<String> outputs = sharedTemplate.getJSONObject("Outputs").keySet();
+		Set<String> actions = getRepoWorkersPolicyActions(sharedTemplate);
+		assertEquals(openSearch, resources.containsAll(OPENSEARCH_RESOURCES));
+		assertEquals(openSearch, OPENSEARCH_RESOURCES.stream().anyMatch(resources::contains));
+		assertEquals(openSearch, outputs.containsAll(OPENSEARCH_OUTPUTS));
+		assertEquals(openSearch, actions.containsAll(OPENSEARCH_ACTIONS));
+		assertEquals(openSearch, OPENSEARCH_ACTIONS.stream().anyMatch(actions::contains));
+		assertEquals(bedrock, resources.containsAll(BEDROCK_RESOURCES));
+		assertEquals(bedrock, BEDROCK_RESOURCES.stream().anyMatch(resources::contains));
+		assertEquals(bedrock, outputs.containsAll(BEDROCK_OUTPUTS));
+		assertEquals(bedrock, BEDROCK_OUTPUTS.stream().anyMatch(outputs::contains));
+		assertEquals(bedrock, sharedTemplate.getJSONObject("Resources").getJSONObject("dev101SynapesRepoWorkersServiceRole")
+				.getJSONObject("Properties").getJSONArray("ManagedPolicyArns").toString()
+				.contains("dev101SynapesRepoWorkersBedrockManagedPolicy"));
+		assertEquals(grid, resources.containsAll(GRID_RESOURCES));
+		assertEquals(grid, GRID_RESOURCES.stream().anyMatch(resources::contains));
+		assertEquals(grid, actions.containsAll(GRID_ACTIONS));
+		assertEquals(grid, GRID_ACTIONS.stream().anyMatch(actions::contains));
+	}
+
+	@Test
+	public void testBuildAndDeployWithPreviewInputsUnset() throws InterruptedException {
+		stubDevBuild();
+		stubOptionalInputs(null, null, null);
+		when(mockSecretBuilder.getRepositoryDatabasePassword()).thenReturn("somePassword");
+
+		// call under test
+		builder.buildAndDeploy();
+
+		Map<String, JSONObject> templates = getDeployedTemplates();
+		JSONObject shared = templates.get("dev-101-shared-resources");
+		assertFeatures(shared, true, true, true);
+		assertSimilar(new JSONArray()
+				.put(new JSONObject().put("Description", "Allow HTTP traffic").put("CidrIp", "0.0.0.0/0")
+						.put("FromPort", "80").put("ToPort", "80").put("IpProtocol", "tcp"))
+				.put(new JSONObject().put("Description", "Allow HTTPS traffic").put("CidrIp", "0.0.0.0/0")
+						.put("FromPort", "443").put("ToPort", "443").put("IpProtocol", "tcp")),
+				shared.getJSONObject("Resources").getJSONObject("dev101LoadBalancerSecurityGroup").getJSONObject("Properties")
+						.getJSONArray("SecurityGroupIngress"));
+		assertTrue(shared.getJSONObject("Parameters").has(PARAMETER_MYSQL_PASSWORD));
+		assertEquals("{\"Ref\":\"MySQLDatabaseMasterPassword\"}", shared.getJSONObject("Resources")
+				.getJSONObject("dev101RepositoryDB").getJSONObject("Properties").get("MasterUserPassword").toString());
+		assertFalse(shared.toString().contains("AWS::SecretsManager::Secret"));
+		assertEquals(List.of(), getEnvironmentPropertyValues(templates.get("portal-dev-101-0"),
+				"org.sagebionetworks.repositoryservice.endpoint"));
+		assertEquals(List.of("https://oauthendpoint"), getEnvironmentPropertyValues(templates.get("repo-dev-101-0"),
+				"org.sagebionetworks.oauth.authorization.endpoint"));
+	}
+
+	@Test
+	public void testBuildAndDeployWithExtraProperties() throws InterruptedException {
+		stubDevBuild();
+		stubOptionalInputs("org.sagebionetworks.opensearch.enabled=true; "
+				+ "org.sagebionetworks.oauth.authorization.endpoint=https://requestlist.previews.dev.synapse.org;", null, null);
+		when(mockSecretBuilder.getRepositoryDatabasePassword()).thenReturn("somePassword");
+
+		// call under test
+		builder.buildAndDeploy();
+
+		Map<String, JSONObject> templates = getDeployedTemplates();
+		for (String stackName : List.of("repo-dev-101-0", "workers-dev-101-0", "portal-dev-101-0")) {
+			JSONObject template = templates.get(stackName);
+			assertEquals(List.of("true"), getEnvironmentPropertyValues(template, "org.sagebionetworks.opensearch.enabled"),
+					stackName);
+			// An extra property replaces the template's own value instead of setting the option twice.
+			assertEquals(List.of("https://requestlist.previews.dev.synapse.org"),
+					getEnvironmentPropertyValues(template, "org.sagebionetworks.oauth.authorization.endpoint"), stackName);
+			assertEquals(List.of("dev"), getEnvironmentPropertyValues(template, "org.sagebionetworks.stack"), stackName);
+		}
+		assertFalse(templates.get("dev-101-shared-resources").toString().contains("org.sagebionetworks.opensearch.enabled"));
+	}
+
+	@Test
+	public void testGetBeanstalkExtraPropertiesWithUnsetInput() {
+		when(config.getOptionalProperty(PROPERTY_KEY_BEANSTALK_EXTRA_PROPERTIES)).thenReturn(Optional.empty());
+		// call under test
+		Map<String, String> properties = builder.getBeanstalkExtraProperties();
+		assertEquals(Map.of(), properties);
+	}
+
+	@Test
+	public void testGetBeanstalkExtraPropertiesWithPairs() {
+		when(config.getOptionalProperty(PROPERTY_KEY_BEANSTALK_EXTRA_PROPERTIES)).thenReturn(Optional.of(
+				" org.sagebionetworks.email.delivered = false ;;org.sagebionetworks.synapse.base.url=https://a.b/c?d=e;"));
+		// call under test
+		Map<String, String> properties = builder.getBeanstalkExtraProperties();
+		assertEquals(List.of("org.sagebionetworks.email.delivered", "org.sagebionetworks.synapse.base.url"),
+				new ArrayList<>(properties.keySet()));
+		assertEquals("false", properties.get("org.sagebionetworks.email.delivered"));
+		assertEquals("https://a.b/c?d=e", properties.get("org.sagebionetworks.synapse.base.url"));
+	}
+
+	@Test
+	public void testGetBeanstalkExtraPropertiesWithKeyOutsideSagebionetworks() {
+		for (String pair : List.of("JAVA_TOOL_OPTIONS=-javaagent:/tmp/a.jar", "org.sagebionetworks.=x",
+				"org.sagebionetworksx.a=b", "com.sagebionetworks.a=b", "org.sagebionetworks.a b=c")) {
+			when(config.getOptionalProperty(PROPERTY_KEY_BEANSTALK_EXTRA_PROPERTIES))
+					.thenReturn(Optional.of("org.sagebionetworks.ok=1;" + pair));
+			String message = assertThrows(IllegalArgumentException.class, () -> {
+				// call under test
+				builder.getBeanstalkExtraProperties();
+			}, pair).getMessage();
+			assertTrue(message.startsWith(PROPERTY_KEY_BEANSTALK_EXTRA_PROPERTIES + " accepts only key=value pairs"),
+					message);
+			assertTrue(message.contains(pair.substring(0, pair.indexOf('=')).trim()), message);
+		}
+		verify(mockCloudFormationClientWrapper, never()).createOrUpdateStack(any());
+	}
+
+	@Test
+	public void testGetBeanstalkExtraPropertiesWithMissingEquals() {
+		when(config.getOptionalProperty(PROPERTY_KEY_BEANSTALK_EXTRA_PROPERTIES))
+				.thenReturn(Optional.of("org.sagebionetworks.flag"));
+		String message = assertThrows(IllegalArgumentException.class, () -> {
+			// call under test
+			builder.getBeanstalkExtraProperties();
+		}).getMessage();
+		assertEquals(PROPERTY_KEY_BEANSTALK_EXTRA_PROPERTIES
+				+ " accepts only key=value pairs with a key under org.sagebionetworks., but found: 'org.sagebionetworks.flag'",
+				message);
+		verify(mockCloudFormationClientWrapper, never()).createOrUpdateStack(any());
+	}
+
+	@Test
+	public void testGetBeanstalkExtraPropertiesWithDuplicateKey() {
+		when(config.getOptionalProperty(PROPERTY_KEY_BEANSTALK_EXTRA_PROPERTIES))
+				.thenReturn(Optional.of("org.sagebionetworks.a=1;org.sagebionetworks.a=2"));
+		String message = assertThrows(IllegalArgumentException.class, () -> {
+			// call under test
+			builder.getBeanstalkExtraProperties();
+		}).getMessage();
+		assertEquals(PROPERTY_KEY_BEANSTALK_EXTRA_PROPERTIES + " sets 'org.sagebionetworks.a' more than once", message);
+		verify(mockCloudFormationClientWrapper, never()).createOrUpdateStack(any());
+	}
+
+	@Test
+	public void testBuildAndDeployWithLoadBalancerIngressSecurityGroup() throws InterruptedException {
+		stubDevBuild();
+		stubOptionalInputs(null, null, INGRESS_SECURITY_GROUP);
+		when(config.getProperty(PROPERTY_KEY_BEANSTALK_LB_INGRESS_CODEBUILD_SECURITY_GROUP))
+				.thenReturn(CODEBUILD_SECURITY_GROUP);
+		when(mockSecretBuilder.getRepositoryDatabasePassword()).thenReturn("somePassword");
+
+		// call under test
+		builder.buildAndDeploy();
+
+		Map<String, JSONObject> templates = getDeployedTemplates();
+		JSONArray expectedIngress = new JSONArray()
+				.put(new JSONObject().put("Description", "Allow HTTPS traffic from the ingress security group")
+						.put("SourceSecurityGroupId", INGRESS_SECURITY_GROUP).put("FromPort", "443").put("ToPort", "443")
+						.put("IpProtocol", "tcp"))
+				.put(new JSONObject().put("Description", "Allow HTTPS traffic from CodeBuild")
+						.put("SourceSecurityGroupId", CODEBUILD_SECURITY_GROUP).put("FromPort", "443").put("ToPort", "443")
+						.put("IpProtocol", "tcp"))
+				.put(new JSONObject().put("Description", "Allow HTTPS traffic from the instances of dev101")
+						.put("SourceSecurityGroupId", new JSONObject().put("Ref", "dev101ServiceSecurityGroup"))
+						.put("FromPort", "443").put("ToPort", "443").put("IpProtocol", "tcp"));
+		assertSimilar(expectedIngress,
+				templates.get("dev-101-shared-resources").getJSONObject("Resources")
+						.getJSONObject("dev101LoadBalancerSecurityGroup").getJSONObject("Properties")
+						.getJSONArray("SecurityGroupIngress"));
+		String repoEndpoint = "https://repo-dev-101-0.dev.sagebase.org/repo/v1";
+		for (String stackName : List.of("repo-dev-101-0", "workers-dev-101-0", "portal-dev-101-0")) {
+			assertEquals(List.of(repoEndpoint), getEnvironmentPropertyValues(templates.get(stackName),
+					"org.sagebionetworks.repositoryservice.endpoint"), stackName);
+		}
+	}
+
+	@Test
+	public void testGetLoadBalancerIngressSecurityGroupWithInvalidId() {
+		when(config.getOptionalProperty(PROPERTY_KEY_BEANSTALK_LB_INGRESS_SECURITY_GROUP))
+				.thenReturn(Optional.of("0.0.0.0/0"));
+		String message = assertThrows(IllegalArgumentException.class, () -> {
+			// call under test
+			builder.getLoadBalancerIngressSecurityGroup();
+		}).getMessage();
+		assertEquals(PROPERTY_KEY_BEANSTALK_LB_INGRESS_SECURITY_GROUP
+				+ " must be a security group ID, but found: '0.0.0.0/0'", message);
+		verify(mockCloudFormationClientWrapper, never()).createOrUpdateStack(any());
+	}
+
+	@Test
+	public void testGetLoadBalancerIngressSecurityGroupWithBlankValue() {
+		when(config.getOptionalProperty(PROPERTY_KEY_BEANSTALK_LB_INGRESS_SECURITY_GROUP)).thenReturn(Optional.of(""));
+		// A blank group must not fall back to admitting everyone.
+		assertThrows(IllegalArgumentException.class, () -> {
+			// call under test
+			builder.getLoadBalancerIngressSecurityGroup();
+		});
+		verify(mockCloudFormationClientWrapper, never()).createOrUpdateStack(any());
+	}
+
+	@Test
+	public void testBuildAndDeployWithNoPreviewFeatures() throws InterruptedException {
+		stubDevBuild();
+		stubOptionalInputs(null, "", null);
+		when(mockSecretBuilder.getRepositoryDatabasePassword()).thenReturn("somePassword");
+
+		// call under test
+		builder.buildAndDeploy();
+
+		assertFeatures(getDeployedTemplates().get("dev-101-shared-resources"), false, false, false);
+	}
+
+	@Test
+	public void testBuildAndDeployWithOpenSearchFeature() throws InterruptedException {
+		stubDevBuild();
+		stubOptionalInputs(null, "opensearch", null);
+		when(mockSecretBuilder.getRepositoryDatabasePassword()).thenReturn("somePassword");
+
+		// call under test
+		builder.buildAndDeploy();
+
+		assertFeatures(getDeployedTemplates().get("dev-101-shared-resources"), true, false, false);
+	}
+
+	@Test
+	public void testBuildAndDeployWithBedrockFeature() throws InterruptedException {
+		stubDevBuild();
+		stubOptionalInputs(null, "bedrock", null);
+		when(mockSecretBuilder.getRepositoryDatabasePassword()).thenReturn("somePassword");
+
+		// call under test
+		builder.buildAndDeploy();
+
+		assertFeatures(getDeployedTemplates().get("dev-101-shared-resources"), false, true, false);
+	}
+
+	@Test
+	public void testBuildAndDeployWithGridFeature() throws InterruptedException {
+		stubDevBuild();
+		stubOptionalInputs(null, "grid", null);
+		when(mockSecretBuilder.getRepositoryDatabasePassword()).thenReturn("somePassword");
+
+		// call under test
+		builder.buildAndDeploy();
+
+		assertFeatures(getDeployedTemplates().get("dev-101-shared-resources"), false, false, true);
+	}
+
+	@Test
+	public void testBuildAndDeployWithEveryPreviewFeatureMatchesUnsetFeatures() throws InterruptedException {
+		stubDevBuild();
+		stubOptionalInputs(null, null, null);
+		when(mockSecretBuilder.getRepositoryDatabasePassword()).thenReturn("somePassword");
+		builder.buildAndDeploy();
+		String unset = getDeployedTemplates().get("dev-101-shared-resources").toString(1);
+		when(config.getOptionalProperty(PROPERTY_KEY_PREVIEW_FEATURES)).thenReturn(Optional.of("grid, bedrock,opensearch"));
+
+		// call under test
+		builder.buildAndDeploy();
+
+		String everyFeature = getDeployedTemplates().get("dev-101-shared-resources").toString(1);
+		// The grid agent's API schema is uploaded under a random key on every build.
+		String randomKey = "chat/openapi/grid/101/[0-9a-f-]{36}\\.json";
+		assertEquals(unset.replaceAll(randomKey, "KEY"), everyFeature.replaceAll(randomKey, "KEY"));
+	}
+
+	@Test
+	public void testGetEnabledFeaturesWithUnsetInput() {
+		when(config.getOptionalProperty(PROPERTY_KEY_PREVIEW_FEATURES)).thenReturn(Optional.empty());
+		// call under test
+		Set<String> features = builder.getEnabledFeatures();
+		assertEquals(Set.of("opensearch", "bedrock", "grid"), features);
+	}
+
+	@Test
+	public void testGetEnabledFeaturesWithList() {
+		when(config.getOptionalProperty(PROPERTY_KEY_PREVIEW_FEATURES)).thenReturn(Optional.of(" grid , bedrock,"));
+		// call under test
+		Set<String> features = builder.getEnabledFeatures();
+		assertEquals(Set.of("bedrock", "grid"), features);
+	}
+
+	@Test
+	public void testGetEnabledFeaturesWithUnknownFeature() {
+		when(config.getOptionalProperty(PROPERTY_KEY_PREVIEW_FEATURES)).thenReturn(Optional.of("opensearch,email"));
+		String message = assertThrows(IllegalArgumentException.class, () -> {
+			// call under test
+			builder.getEnabledFeatures();
+		}).getMessage();
+		assertEquals(PROPERTY_KEY_PREVIEW_FEATURES + " accepts only [opensearch, bedrock, grid], but found: 'email'",
+				message);
+		verify(mockCloudFormationClientWrapper, never()).createOrUpdateStack(any());
+	}
+
+	@Test
+	public void testBuildAndDeployWithInstanceSecrets() throws InterruptedException {
+		stubDevBuild();
+		stubOptionalInputs(null, null, null);
+		when(mockSecretBuilder.getInstanceSecretKeys())
+				.thenReturn(List.of(PROPERTY_KEY_REPOSITORY_DATABASE_PASSWORD, "org.sagebionetworks.admin.auth.key"));
+
+		// call under test
+		builder.buildAndDeploy();
+
+		verify(mockSecretBuilder, never()).getRepositoryDatabasePassword();
+		verify(mockCloudFormationClientWrapper, times(4)).createOrUpdateStack(requestCaptor.capture());
+		CreateOrUpdateStackRequest sharedRequest = requestCaptor.getAllValues().get(0);
+		assertEquals("dev-101-shared-resources", sharedRequest.getStackName());
+		assertEquals(List.of(PARAM_KEY_TIME_TO_LIVE), Arrays.stream(sharedRequest.getParameters())
+				.map(Parameter::parameterKey).collect(Collectors.toList()));
+		JSONObject shared = new JSONObject(sharedRequest.getTemplateBody());
+		assertFalse(shared.getJSONObject("Parameters").has(PARAMETER_MYSQL_PASSWORD));
+		JSONObject resources = shared.getJSONObject("Resources");
+		assertSimilar(new JSONObject().put("Type", "AWS::SecretsManager::Secret").put("Properties", new JSONObject()
+				.put("Name", "dev.101.org.sagebionetworks.repository.database.password")
+				.put("Description", "org.sagebionetworks.repository.database.password of dev-101 only")
+				.put("KmsKeyId", new JSONObject().put("Ref", "dev101CMK"))
+				.put("GenerateSecretString", new JSONObject().put("PasswordLength", 32).put("ExcludePunctuation", true))),
+				resources.getJSONObject("dev101orgsagebionetworksrepositorydatabasepasswordSecret"));
+		// The SecretBuilder fills every other secret on the first build.
+		assertSimilar(new JSONObject().put("Type", "AWS::SecretsManager::Secret").put("Properties", new JSONObject()
+				.put("Name", "dev.101.org.sagebionetworks.admin.auth.key")
+				.put("Description", "org.sagebionetworks.admin.auth.key of dev-101 only")
+				.put("KmsKeyId", new JSONObject().put("Ref", "dev101CMK"))),
+				resources.getJSONObject("dev101orgsagebionetworksadminauthkeySecret"));
+		String expectedPassword = new JSONObject().put("Fn::Join", new JSONArray().put("").put(new JSONArray()
+				.put("{{resolve:secretsmanager:")
+				.put(new JSONObject().put("Ref", "dev101orgsagebionetworksrepositorydatabasepasswordSecret"))
+				.put(":SecretString}}"))).toString();
+		for (String database : List.of("dev101RepositoryDB", "dev101Table0RepositoryDB")) {
+			assertEquals(expectedPassword, resources.getJSONObject(database).getJSONObject("Properties")
+					.get("MasterUserPassword").toString(), database);
+		}
+	}
+
+	@Test
+	public void testGetParametersWithInstanceDatabasePassword() {
+		when(mockSecretBuilder.getInstanceSecretKeys()).thenReturn(List.of(PROPERTY_KEY_REPOSITORY_DATABASE_PASSWORD));
+		when(mockTimeToLive.createTimeToLiveParameter()).thenReturn(Optional.empty());
+		// call under test
+		Parameter[] params = builder.createSharedParameters();
+		assertEquals(0, params.length);
+		verify(mockSecretBuilder, never()).getRepositoryDatabasePassword();
+	}
+
+	@Test
+	public void testCreateEnvironmentsWithNonNumericInstance() {
+		// The longest preview instance: 'pv' and a 16 character registration id.
+		String previewInstance = "pvabcdefghijklmnop";
+		when(config.getProperty(PROPERTY_KEY_STACK)).thenReturn("dev");
+		when(config.getProperty(PROPERTY_KEY_INSTANCE)).thenReturn(previewInstance);
+		when(config.getProperty(PROPERTY_KEY_IMAGE_PIPELINE_ARN)).thenReturn(imagePipelineArn);
+		for (EnvironmentType type : EnvironmentType.values()) {
+			when(config.getIntegerProperty(PROPERTY_KEY_BEANSTALK_NUMBER + type.getShortName())).thenReturn(0);
+			when(config.getProperty(PROPERTY_KEY_BEANSTALK_VERSION + type.getShortName())).thenReturn("v");
+			when(config.getProperty(PROPERTY_KEY_BEANSTALK_HEALTH_CHECK_URL + type.getShortName())).thenReturn("/");
+			when(config.getIntegerProperty(PROPERTY_KEY_BEANSTALK_MIN_INSTANCES + type.getShortName())).thenReturn(1);
+			when(config.getIntegerProperty(PROPERTY_KEY_BEANSTALK_MAX_INSTANCES + type.getShortName())).thenReturn(1);
+			when(config.getProperty(PROPERTY_KEY_BEANSTALK_SSL_ARN + type.getShortName())).thenReturn("the:ssl:arn");
+			when(config.getProperty(PROPERTY_KEY_ROUTE_53_HOSTED_ZONE + type.getShortName())).thenReturn("dev.sagebase.org");
+		}
+		when(mockArtifactCopy.copyArtifactIfNeeded(any(), any(), anyInt())).thenReturn(new SourceBundle("bucket", "key"));
+		when(mockImageBuilderClient.getLatestImageIdForImagePipelineArn(imagePipelineArn)).thenReturn(imageId);
+
+		// call under test
+		List<EnvironmentDescriptor> descriptors = builder.createEnvironments(secretsSouce);
+
+		assertEquals(List.of("repo-dev-pvabcdefghijklmnop-0", "workers-dev-pvabcdefghijklmnop-0",
+				"portal-dev-pvabcdefghijklmnop-0"),
+				descriptors.stream().map(EnvironmentDescriptor::getName).collect(Collectors.toList()));
+		assertEquals(List.of("RepoDevPvabcdefghijklmnop0", "WorkersDevPvabcdefghijklmnop0", "PortalDevPvabcdefghijklmnop0"),
+				descriptors.stream().map(EnvironmentDescriptor::getRefName).collect(Collectors.toList()));
+		assertEquals(List.of("repo-dev-pvabcdefghijklmnop-0-dev-sagebase-org",
+				"workers-dev-pvabcdefghijklmnop-0-dev-sagebase-org", "portal-dev-pvabcdefghijklmnop-0-dev-sagebase-org"),
+				descriptors.stream().map(EnvironmentDescriptor::getCnamePrefix).collect(Collectors.toList()));
+		for (EnvironmentDescriptor descriptor : descriptors) {
+			// Elastic Beanstalk environment names are at most 40 characters, CNAME prefixes and DNS labels 63.
+			assertTrue(descriptor.getName().length() <= 40, descriptor.getName());
+			assertTrue(descriptor.getCnamePrefix().length() <= 63, descriptor.getCnamePrefix());
+			// The ALB target group of an environment is named after it, in at most 32 characters.
+			assertTrue(descriptor.getName().length() <= 32, descriptor.getName());
+		}
+	}
+
+	@Test
+	public void testCreateDatabaseDescriptorsWithNonNumericInstance() {
+		when(config.getProperty(PROPERTY_KEY_STACK)).thenReturn("dev");
+		when(config.getProperty(PROPERTY_KEY_INSTANCE)).thenReturn("pvrequestlist");
+		when(config.getIntegerProperty(PROPERTY_KEY_REPO_RDS_ALLOCATED_STORAGE)).thenReturn(4);
+		when(config.getIntegerProperty(PROPERTY_KEY_REPO_RDS_MAX_ALLOCATED_STORAGE)).thenReturn(8);
+		when(config.getProperty(PROPERTY_KEY_REPO_RDS_INSTANCE_CLASS)).thenReturn("db.t3.small");
+		when(config.getBooleanProperty(PROPERTY_KEY_REPO_RDS_MULTI_AZ)).thenReturn(false);
+		when(config.getProperty(PROPERTY_KEY_REPO_RDS_STORAGE_TYPE)).thenReturn(DatabaseStorageType.gp3.name());
+		when(config.getIntegerProperty(PROPERTY_KEY_REPO_RDS_IOPS)).thenReturn(-1);
+		when(config.getIntegerProperty(PROPERTY_KEY_REPO_RDS_THROUGHPUT)).thenReturn(-1);
+		when(config.getIntegerProperty(PROPERTY_KEY_TABLES_RDS_ALLOCATED_STORAGE)).thenReturn(3);
+		when(config.getIntegerProperty(PROPERTY_KEY_TABLES_RDS_MAX_ALLOCATED_STORAGE)).thenReturn(6);
+		when(config.getIntegerProperty(PROPERTY_KEY_TABLES_INSTANCE_COUNT)).thenReturn(1);
+		when(config.getProperty(PROPERTY_KEY_TABLES_RDS_INSTANCE_CLASS)).thenReturn("db.t3.small");
+		when(config.getProperty(PROPERTY_KEY_TABLES_RDS_STORAGE_TYPE)).thenReturn(DatabaseStorageType.gp3.name());
+		when(config.getIntegerProperty(PROPERTY_KEY_TABLES_RDS_IOPS)).thenReturn(-1);
+		when(config.getIntegerProperty(PROPERTY_KEY_TABLES_RDS_THROUGHPUT)).thenReturn(-1);
+		when(config.getProperty(PROPERTY_KEY_RDS_REPO_SNAPSHOT_IDENTIFIER)).thenReturn(NOSNAPSHOT);
+		when(config.getCommaSeparatedProperty(PROPERTY_KEY_RDS_TABLES_SNAPSHOT_IDENTIFIERS))
+				.thenReturn(new String[] { NOSNAPSHOT });
+
+		// call under test
+		DatabaseDescriptor[] results = builder.createDatabaseDescriptors();
+
+		assertEquals("dev-pvrequestlist-db", results[0].getInstanceIdentifier());
+		assertEquals("devpvrequestlistRepositoryDB", results[0].getResourceName());
+		assertEquals("devpvrequestlist", results[0].getDbName());
+		assertEquals("dev-pvrequestlist-table-0", results[1].getInstanceIdentifier());
+		assertEquals("devpvrequestlistTable0RepositoryDB", results[1].getResourceName());
 	}
 }
