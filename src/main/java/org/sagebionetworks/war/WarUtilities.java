@@ -25,17 +25,24 @@ public class WarUtilities {
 	 * Unzip the given WAR file to the provided destination. This is from
 	 * 
 	 * @param war
-	 * @throws IOException
+	 * @throws IOException for an entry that would be written outside the target directory, or when a file
+	 *                     cannot be written.
 	 * @throws FileNotFoundException
 	 * @throws ArchiveException
 	 */
 	public static void unzipWarToDirectory(File war, File targetDir) throws IOException {
+		Path target = targetDir.toPath().toAbsolutePath().normalize();
 		try (InputStream fis = Files.newInputStream(war.toPath());
 				BufferedInputStream bis = new BufferedInputStream(fis);
 				ZipInputStream zipInputStream = new ZipInputStream(bis)) {
 			ZipEntry entry = null;
 			while ((entry = zipInputStream.getNextEntry()) != null) {
-				File newFile = new File(targetDir, entry.getName());
+				// An absolute name or '..' segments must not place the entry outside the target (zip slip).
+				Path entryPath = target.resolve(entry.getName()).normalize();
+				if (!entryPath.startsWith(target)) {
+					throw new IOException("WAR entry is outside of the target directory: " + entry.getName());
+				}
+				File newFile = entryPath.toFile();
 				if (entry.isDirectory()) {
 					if (!newFile.isDirectory() && !newFile.mkdirs()) {
 						throw new IOException("failed to create directory " + newFile);
