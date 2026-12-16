@@ -1,0 +1,23 @@
+version: 2
+
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 0  # Limit to 0 routine updates, security updates only
+    groups:
+      all-security:
+        applies-to: security-updates
+        patterns:
+          - '*'
+  - package-ecosystem: "maven"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 0  # Limit to 0 routine updates, security updates only
+    groups:
+      all-security:
+        applies-to: security-updates
+        patterns:
+          - '*'
