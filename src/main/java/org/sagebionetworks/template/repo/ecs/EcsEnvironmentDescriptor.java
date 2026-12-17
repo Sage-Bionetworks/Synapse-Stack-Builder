@@ -13,6 +13,8 @@ public class EcsEnvironmentDescriptor {
 	int number;
 	EnvironmentType type;
 	String dockerImageUri;
+	String prebuiltImageTag;
+	String version;
 	String healthCheckUrl;
 	int minTasks;
 	int maxTasks;
@@ -49,6 +51,37 @@ public class EcsEnvironmentDescriptor {
 
 	public String getDockerImageUri() {
 		return dockerImageUri;
+	}
+
+	/**
+	 * Was the image pushed to ECR before the deployment, rather than built from the WAR by
+	 * DockerImageBuilder? A prebuilt image serves plain HTTP on the container port and writes its logs
+	 * to stdout.
+	 */
+	public boolean isPrebuiltImage() {
+		return prebuiltImageTag != null;
+	}
+
+	/**
+	 * The tag of a prebuilt image in the environment type's ECR repository, or null for a WAR-built image.
+	 */
+	public String getPrebuiltImageTag() {
+		return prebuiltImageTag;
+	}
+
+	/**
+	 * The WAR version a WAR-built image is built from, or null for a prebuilt image.
+	 */
+	public String getVersion() {
+		return version;
+	}
+
+	/**
+	 * The protocol the load balancer uses to reach the container: a WAR-built image terminates TLS in
+	 * nginx, a prebuilt image does not.
+	 */
+	public String getContainerProtocol() {
+		return isPrebuiltImage() ? "HTTP" : "HTTPS";
 	}
 
 	public String getHealthCheckUrl() {
@@ -119,6 +152,16 @@ public class EcsEnvironmentDescriptor {
 		return this;
 	}
 
+	public EcsEnvironmentDescriptor withPrebuiltImageTag(String prebuiltImageTag) {
+		this.prebuiltImageTag = prebuiltImageTag;
+		return this;
+	}
+
+	public EcsEnvironmentDescriptor withVersion(String version) {
+		this.version = version;
+		return this;
+	}
+
 	public EcsEnvironmentDescriptor withHealthCheckUrl(String healthCheckUrl) {
 		this.healthCheckUrl = healthCheckUrl;
 		return this;
@@ -167,7 +210,9 @@ public class EcsEnvironmentDescriptor {
 	@Override
 	public String toString() {
 		return "EcsEnvironmentDescriptor [name=" + name + ", refName=" + refName + ", number=" + number + ", type="
-				+ type + ", dockerImageUri=" + dockerImageUri + ", healthCheckUrl=" + healthCheckUrl + ", minTasks="
+				+ type + ", dockerImageUri=" + dockerImageUri + ", prebuiltImageTag=" + prebuiltImageTag
+				+ ", version=" + version
+				+ ", healthCheckUrl=" + healthCheckUrl + ", minTasks="
 				+ minTasks + ", maxTasks=" + maxTasks + ", cpu=" + cpu + ", memory=" + memory + ", containerPort="
 				+ containerPort + ", sslCertificateARN=" + sslCertificateARN + ", hostedZone=" + hostedZone
 				+ ", secretsSource=" + secretsSource + "]";

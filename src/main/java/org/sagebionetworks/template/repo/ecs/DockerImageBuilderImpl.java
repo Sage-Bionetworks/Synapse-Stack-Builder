@@ -5,6 +5,7 @@ import java.io.FileWriter;
 import java.io.IOException;
 import java.io.StringWriter;
 import java.nio.file.Files;
+import java.util.regex.Pattern;
 
 import org.apache.logging.log4j.Logger;
 import org.apache.velocity.Template;
@@ -29,6 +30,9 @@ public class DockerImageBuilderImpl implements DockerImageBuilder {
 	static final String TEMPLATE_SERVER_XML = "templates/repo/ecs/server.xml.vpt";
 	static final String TEMPLATE_STARTUP_SH = "templates/repo/ecs/startup.sh.vpt";
 	static final String TEMPLATE_NGINX_CONF = "templates/repo/ecs/nginx.conf.vpt";
+	static final String REGION = "us-east-1";
+	// Docker's tag grammar. Tags reach a shell command, so nothing else may pass.
+	static final Pattern IMAGE_TAG_PATTERN = Pattern.compile("[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}");
 
 	private final ArtifactDownload downloader;
 	private final CertificateBuilder certificateBuilder;
@@ -57,16 +61,15 @@ public class DockerImageBuilderImpl implements DockerImageBuilder {
 			String imageTag = stack + "-" + instance + "-" + version + "-" + number;
 			String ecrRepoName = getEcrRepositoryName(environment, stack);
 
-			// Get the AWS account ID and region for the ECR URI
+			// Get the AWS account ID for the ECR URI
 			String accountId = getAwsAccountId();
-			String region = "us-east-1";
-			String imageUri = accountId + ".dkr.ecr." + region + ".amazonaws.com/" + ecrRepoName + ":" + imageTag;
+			String imageUri = createImageUri(accountId, ecrRepoName, imageTag);
 
 			logger.info("Building Docker image: " + imageUri);
 			dockerBuild(buildContext, imageUri);
 
 			logger.info("Pushing Docker image: " + imageUri);
-			ecrLogin(accountId, region);
+			ecrLogin(accountId, REGION);
 			dockerPush(imageUri);
 
 			return imageUri;
@@ -76,6 +79,26 @@ public class DockerImageBuilderImpl implements DockerImageBuilder {
 				deleteDirectory(buildContext);
 			}
 		}
+	}
+
+	@Override
+	public String getPrebuiltImageUri(EnvironmentType environment, String stack, String imageTag) {
+		if (!IMAGE_TAG_PATTERN.matcher(imageTag).matches()) {
+			throw new IllegalArgumentException("Not a valid Docker image tag: '" + imageTag + "'");
+		}
+		String ecrRepoName = getEcrRepositoryName(environment, stack);
+		String imageUri = createImageUri(getAwsAccountId(), ecrRepoName, imageTag);
+		// With a missing image, the stack would only fail once the service's circuit breaker gives up on
+		// tasks that cannot pull it.
+		try {
+			executeCommand("aws", "ecr", "describe-images", "--region", REGION, "--repository-name", ecrRepoName,
+					"--image-ids", "imageTag=" + imageTag);
+		} catch (RuntimeException e) {
+			throw new IllegalArgumentException(
+					"Could not find the prebuilt image " + imageUri + " in ECR (see the aws ecr output above)", e);
+		}
+		logger.info("Using prebuilt Docker image: " + imageUri);
+		return imageUri;
 	}
 
 	/**
@@ -130,6 +153,10 @@ public class DockerImageBuilderImpl implements DockerImageBuilder {
 
 	String getEcrRepositoryName(EnvironmentType environment, String stack) {
 		return stack+"-synapse-" + environment.getShortName();
+	}
+
+	static String createImageUri(String accountId, String ecrRepoName, String imageTag) {
+		return accountId + ".dkr.ecr." + REGION + ".amazonaws.com/" + ecrRepoName + ":" + imageTag;
 	}
 
 	String getAwsAccountId() {

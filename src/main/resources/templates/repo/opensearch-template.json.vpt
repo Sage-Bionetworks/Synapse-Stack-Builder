@@ -12,7 +12,7 @@
                 		#if (${stack} == 'dev')
                 			{"Fn::Sub": "\"arn:aws:iam::#[[${AWS::AccountId}]]#:root\""}
                 		#else
-                			#if ($deploymentTarget == "ECS_FARGATE")
+                			#if ($repositoryAndWorkersDeploymentTarget == "ECS_FARGATE")
                 				{"Fn::Sub": ["\"#[[${roleArn}]]#\"", {"roleArn": {"Fn::GetAtt": ["${stack}${instance}SynapesRepoWorkersEcsTaskRole", "Arn"]}}]}
                 			#else
                 				{"Fn::Sub": ["\"#[[${roleArn}]]#\"", {"roleArn": {"Fn::GetAtt": ["${stack}${instance}SynapesRepoWorkersServiceRole", "Arn"]}}]}

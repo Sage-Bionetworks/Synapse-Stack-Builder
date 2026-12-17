@@ -9,6 +9,8 @@ import static org.sagebionetworks.template.Constants.PROPERTY_KEY_REPO_RDS_MULTI
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_TABLES_RDS_ALLOCATED_STORAGE;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_TABLES_RDS_INSTANCE_CLASS;
 
+import java.util.Optional;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -112,6 +114,44 @@ public class ConfigurationImplTest {
 		assertNotNull(result);
 		assertEquals(1, result.length);
 		assertEquals("foo", result[0]);
+	}
+
+	@Test
+	public void testGetOptionalProperty() {
+		String key = "org.sagebionetworks.optional.key";
+		System.setProperty(key, "some value");
+		config = new ConfigurationImpl();
+		// call under test
+		assertEquals(Optional.of("some value"), config.getOptionalProperty(key));
+	}
+
+	@Test
+	public void testGetOptionalPropertyDoesNotExist() {
+		// call under test
+		assertEquals(Optional.empty(), config.getOptionalProperty("does not exist"));
+	}
+
+	@Test
+	public void testGetOptionalPropertyNullKey() {
+		assertThrows(IllegalArgumentException.class, () -> {
+			// call under test
+			config.getOptionalProperty(null);
+		});
+	}
+
+	/**
+	 * The property names are spelled out because operators pass them to Stack-Builder.
+	 */
+	@Test
+	public void testPrebuiltPortalDefaults() {
+		config.initializeWithDefaults(DEFAULT_REPO_PROPERTIES);
+		assertEquals(Optional.of("1024"), config.getOptionalProperty("org.sagebionetworks.ecs.task.cpu.portal"));
+		assertEquals(Optional.of("2048"), config.getOptionalProperty("org.sagebionetworks.ecs.task.memory.portal"));
+		assertEquals(Optional.of("3000"), config.getOptionalProperty("org.sagebionetworks.ecs.container.port.portal"));
+		assertEquals(Optional.of("/healthz"), config.getOptionalProperty("org.sagebionetworks.ecs.health.check.url.portal"));
+		// Unset, so the portal keeps the global target and a WAR-built image unless a deployment opts in
+		assertEquals(Optional.empty(), config.getOptionalProperty("org.sagebionetworks.deployment.target.portal"));
+		assertEquals(Optional.empty(), config.getOptionalProperty("org.sagebionetworks.ecs.image.tag.portal"));
 	}
 
 }

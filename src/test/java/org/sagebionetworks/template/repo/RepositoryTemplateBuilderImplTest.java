@@ -3,6 +3,8 @@ package org.sagebionetworks.template.repo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -12,9 +14,12 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyZeroInteractions;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.when;
 import static org.sagebionetworks.template.Constants.ADMIN_RULE_ACTION;
 import static org.sagebionetworks.template.Constants.BEANSTALK_INSTANCES_SUBNETS;
@@ -51,8 +56,10 @@ import static org.sagebionetworks.template.Constants.PROPERTY_KEY_DOCUSIGN_API_B
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_DOCUSIGN_OAUTH_BASE_PATH;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_EC2_INSTANCE_MEMORY;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_EC2_INSTANCE_TYPE;
+import static org.sagebionetworks.template.Constants.DEFAULT_REPO_PROPERTIES;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_ECS_CONTAINER_PORT;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_ECS_TASK_CPU;
+import static org.sagebionetworks.template.Constants.PROPERTY_KEY_ECS_TASK_CPU_PER_TYPE;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_ECS_TASK_MEMORY;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_OPENSEARCH_INSTANCE_TYPE;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_OPENSEARCH_MASTER_INSTANCE_TYPE;
@@ -108,6 +115,7 @@ import java.nio.file.Paths;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
@@ -127,11 +135,13 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.Mock;
+import org.mockito.InOrder;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.sagebionetworks.template.CloudFormationClientWrapper;
 import org.sagebionetworks.template.ConfigurationPropertyNotFound;
 import org.sagebionetworks.template.Constants;
+import org.sagebionetworks.template.PropertyUtils;
 import org.sagebionetworks.template.CreateOrUpdateStackRequest;
 import org.sagebionetworks.template.Ec2ClientWrapper;
 import org.sagebionetworks.template.RdsClientWrapper;
@@ -159,6 +169,7 @@ import org.sagebionetworks.template.repo.grid.GridContextProvider;
 import org.sagebionetworks.template.vpc.Color;
 
 import com.google.common.collect.Lists;
+import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 
 import software.amazon.awssdk.core.sync.RequestBody;
@@ -190,7 +201,7 @@ public class RepositoryTemplateBuilderImplTest {
 
 	/**
 	 * The classpath resource with the digests of the templates that buildAndDeploy() renders for a prod
-	 * stack (see assertTemplatesMatchGolden).
+	 * stack without deployment-specific per-type properties (see assertTemplatesMatchGolden).
 	 */
 	private static final String GOLDEN_TEMPLATE_DIGESTS = "/golden/template-digests.sha256";
 
@@ -203,6 +214,10 @@ public class RepositoryTemplateBuilderImplTest {
 	private static final String RENDERS_DIRECTORY = "target/golden-renders";
 
 	private static final String UUID_PATTERN = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+
+	private static final String PORTAL_IMAGE_TAG = "production-release-615.0";
+	private static final String PORTAL_IMAGE_URI = "123456.dkr.ecr.us-east-1.amazonaws.com/prod-synapse-portal:"
+			+ PORTAL_IMAGE_TAG;
 
 	@Mock
 	private CloudFormationClientWrapper mockCloudFormationClientWrapper;
@@ -1228,7 +1243,7 @@ public class RepositoryTemplateBuilderImplTest {
 		when(config.getIntegerProperty(PROPERTY_KEY_TABLES_INSTANCE_COUNT)).thenReturn(2);
 		assertThrows(IllegalArgumentException.class, () -> {
 			// call under test
-			builder.createSharedContext();
+			builder.createSharedContext(Collections.emptyList());
 		});
 	}
 
@@ -1265,7 +1280,7 @@ public class RepositoryTemplateBuilderImplTest {
 		setupDatabaseSubnets();
 
 		// call under test
-		VelocityContext context = builder.createSharedContext();
+		VelocityContext context = builder.createSharedContext(Collections.emptyList());
 
 		assertNotNull(context);
 		assertEquals("dev", context.get(STACK));
@@ -1364,7 +1379,7 @@ public class RepositoryTemplateBuilderImplTest {
 		when(config.getCommaSeparatedProperty(PROPERTY_KEY_RDS_TABLES_SNAPSHOT_IDENTIFIERS)).thenReturn(noSnapshots);
 
 		// call under test
-		VelocityContext context = builder.createSharedContext();
+		VelocityContext context = builder.createSharedContext(Collections.emptyList());
 
 		assertNotNull(context);
 		assertEquals("prod", context.get(STACK));
@@ -1385,6 +1400,7 @@ public class RepositoryTemplateBuilderImplTest {
 	@Test
 	public void testCreateEnvironments() {
 
+		when(config.getProperty(Constants.PROPERTY_KEY_DEPLOYMENT_BEANSTALK_OR_ECS)).thenReturn("BEANSTALK");
 		when(config.getProperty(PROPERTY_KEY_STACK)).thenReturn(stack);
 		when(config.getProperty(PROPERTY_KEY_INSTANCE)).thenReturn(instance);
 		when(config.getProperty(PROPERTY_KEY_IMAGE_PIPELINE_ARN)).thenReturn(imagePipelineArn);
@@ -1467,6 +1483,7 @@ public class RepositoryTemplateBuilderImplTest {
 
 	@Test
 	public void testCreateEnvironments__missingPropertiesForEnvironment() {
+		when(config.getProperty(Constants.PROPERTY_KEY_DEPLOYMENT_BEANSTALK_OR_ECS)).thenReturn("BEANSTALK");
 		when(config.getProperty(PROPERTY_KEY_STACK)).thenReturn(stack);
 		when(config.getProperty(PROPERTY_KEY_INSTANCE)).thenReturn(instance);
 
@@ -1864,7 +1881,7 @@ public class RepositoryTemplateBuilderImplTest {
 		doNothing().when(builderSpy).buildAndDeployStack(any(), any(), any(), any());
 
 		// call under test
-		builderSpy.buildEnvironments(sharedResouces);
+		builderSpy.buildEnvironments(sharedResouces, Collections.emptyList());
 
 		verify(mockSecretBuilder).createSecrets();
 		verify(mockTimeToLive).createTimeToLiveParameter();
@@ -1892,7 +1909,7 @@ public class RepositoryTemplateBuilderImplTest {
 		doNothing().when(builderSpy).buildAndDeployStack(any(), any(), any(), any());
 
 		// call under test
-		builderSpy.buildEnvironments(sharedResouces);
+		builderSpy.buildEnvironments(sharedResouces, Collections.emptyList());
 
 		verify(mockSecretBuilder).createSecrets();
 		verify(mockTimeToLive).createTimeToLiveParameter();
@@ -1905,6 +1922,7 @@ public class RepositoryTemplateBuilderImplTest {
 	@Test
 	public void testCreateEcsEnvironments() {
 
+		when(config.getProperty(Constants.PROPERTY_KEY_DEPLOYMENT_BEANSTALK_OR_ECS)).thenReturn("ECS_FARGATE");
 		when(config.getProperty(PROPERTY_KEY_STACK)).thenReturn(stack);
 		when(config.getProperty(PROPERTY_KEY_INSTANCE)).thenReturn(instance);
 		when(config.getIntegerProperty(PROPERTY_KEY_ECS_TASK_CPU)).thenReturn(1024);
@@ -1923,11 +1941,8 @@ public class RepositoryTemplateBuilderImplTest {
 			when(config.getProperty(PROPERTY_KEY_ROUTE_53_HOSTED_ZONE + type.getShortName())).thenReturn("synapes.org");
 		}
 
-		when(mockDockerImageBuilder.buildAndPushImage(any(), any(), anyInt(), any(), any()))
-				.thenReturn("123456.dkr.ecr.us-east-1.amazonaws.com/dev-synapse-repo:dev-101-version-repo-0");
-
 		// call under test
-		List<EcsEnvironmentDescriptor> descriptors = builder.createEcsEnvironments(secretsSouce);
+		List<EcsEnvironmentDescriptor> descriptors = builder.createEcsEnvironments();
 		assertNotNull(descriptors);
 		assertEquals(3, descriptors.size());
 		// repo
@@ -1943,8 +1958,10 @@ public class RepositoryTemplateBuilderImplTest {
 		assertEquals(8443, desc.getContainerPort());
 		assertEquals("synapes.org", desc.getHostedZone());
 		assertEquals("the:ssl:arn", desc.getSslCertificateARN());
-		// secrets should be passed to repo
-		assertEquals(secretsSouce, desc.getSecretsSource());
+		// buildEcsEnvironments builds the image from this version
+		assertEquals("version-repo", desc.getVersion());
+		assertFalse(desc.isPrebuiltImage());
+		assertNull(desc.getDockerImageUri());
 
 		// workers
 		desc = descriptors.get(1);
@@ -1952,8 +1969,7 @@ public class RepositoryTemplateBuilderImplTest {
 		assertEquals("workers-dev-101-0", desc.getName());
 		assertEquals("WorkersDev1010", desc.getRefName());
 		assertEquals("url-workers", desc.getHealthCheckUrl());
-		// secrets should be passed to workers
-		assertEquals(secretsSouce, desc.getSecretsSource());
+		assertEquals("version-workers", desc.getVersion());
 
 		// portal
 		desc = descriptors.get(2);
@@ -1961,8 +1977,9 @@ public class RepositoryTemplateBuilderImplTest {
 		assertEquals("portal-dev-101-0", desc.getName());
 		assertEquals("PortalDev1010", desc.getRefName());
 		assertEquals("url-portal", desc.getHealthCheckUrl());
-		// empty secrets should be passed to portal
-		assertEquals(null, desc.getSecretsSource());
+		assertEquals("version-portal", desc.getVersion());
+		// The configuration alone describes the environments
+		verify(mockDockerImageBuilder, never()).buildAndPushImage(any(), any(), anyInt(), any(), any());
 	}
 
 	@Test
@@ -2027,12 +2044,18 @@ public class RepositoryTemplateBuilderImplTest {
 	public void testBuildEcsEnvironmentsWithoutTTL() throws InterruptedException {
 
 		when(config.getProperty(Constants.PROPERTY_KEY_DEPLOYMENT_BEANSTALK_OR_ECS)).thenReturn("ECS_FARGATE");
+		when(config.getProperty(PROPERTY_KEY_STACK)).thenReturn(stack);
+		when(config.getProperty(PROPERTY_KEY_INSTANCE)).thenReturn(instance);
 		when(mockSecretBuilder.createSecrets()).thenReturn(secretsSouce);
 		when(mockTimeToLive.createTimeToLiveParameter()).thenReturn(Optional.empty());
 
-		EcsEnvironmentDescriptor e1 = new EcsEnvironmentDescriptor().withName("repo");
-		EcsEnvironmentDescriptor e2 = new EcsEnvironmentDescriptor().withName("portal");
-		doReturn(List.of(e1, e2)).when(builderSpy).createEcsEnvironments(any());
+		EcsEnvironmentDescriptor e1 = new EcsEnvironmentDescriptor().withName("repo")
+				.withType(EnvironmentType.REPOSITORY_SERVICES).withVersion("version-repo");
+		EcsEnvironmentDescriptor e2 = new EcsEnvironmentDescriptor().withName("portal").withType(EnvironmentType.PORTAL)
+				.withPrebuiltImageTag(PORTAL_IMAGE_TAG).withDockerImageUri(PORTAL_IMAGE_URI);
+		String repoImageUri = "123456.dkr.ecr.us-east-1.amazonaws.com/dev-synapse-repo:dev-101-version-repo-0";
+		when(mockDockerImageBuilder.buildAndPushImage(EnvironmentType.REPOSITORY_SERVICES, "version-repo", 0, stack,
+				instance)).thenReturn(repoImageUri);
 
 		VelocityContext mockContext = Mockito.mock(VelocityContext.class);
 		doReturn(mockContext).when(builderSpy).createEcsEnvironmentContext(any(), any());
@@ -2042,11 +2065,17 @@ public class RepositoryTemplateBuilderImplTest {
 				.thenReturn(Optional.of(sharedResouces));
 
 		// call under test
-		builderSpy.buildEnvironments(sharedResouces);
+		builderSpy.buildEnvironments(sharedResouces, List.of(e1, e2));
 
 		verify(mockSecretBuilder).createSecrets();
 		verify(mockTimeToLive).createTimeToLiveParameter();
-		verify(builderSpy).createEcsEnvironments(secretsSouce);
+		// The WAR-built image is built here; the prebuilt one was resolved before the shared stack
+		assertEquals(repoImageUri, e1.getDockerImageUri());
+		assertEquals(PORTAL_IMAGE_URI, e2.getDockerImageUri());
+		verify(mockDockerImageBuilder).buildAndPushImage(any(), any(), anyInt(), any(), any());
+		// secrets go to repo/workers only
+		assertEquals(secretsSouce, e1.getSecretsSource());
+		assertNull(e2.getSecretsSource());
 		verify(builderSpy, times(2)).buildAndDeployStack(any(), any(), any(), any());
 		verify(builderSpy).buildAndDeployStack(mockContext, e1.getName(), TEMPLATE_ECS_FARGATE_ENVIRONMENT, null);
 		verify(builderSpy).buildAndDeployStack(mockContext, e2.getName(), TEMPLATE_ECS_FARGATE_ENVIRONMENT, null);
@@ -2063,9 +2092,10 @@ public class RepositoryTemplateBuilderImplTest {
 		Parameter ttl = Parameter.builder().parameterKey("ttl").parameterValue("value").build();
 		when(mockTimeToLive.createTimeToLiveParameter()).thenReturn(Optional.of(ttl));
 
-		EcsEnvironmentDescriptor e1 = new EcsEnvironmentDescriptor().withName("repo");
-		EcsEnvironmentDescriptor e2 = new EcsEnvironmentDescriptor().withName("portal");
-		doReturn(List.of(e1, e2)).when(builderSpy).createEcsEnvironments(any());
+		EcsEnvironmentDescriptor e1 = new EcsEnvironmentDescriptor().withName("repo")
+				.withType(EnvironmentType.REPOSITORY_SERVICES).withVersion("version-repo");
+		EcsEnvironmentDescriptor e2 = new EcsEnvironmentDescriptor().withName("portal").withType(EnvironmentType.PORTAL)
+				.withPrebuiltImageTag(PORTAL_IMAGE_TAG);
 
 		VelocityContext mockContext = Mockito.mock(VelocityContext.class);
 		doReturn(mockContext).when(builderSpy).createEcsEnvironmentContext(any(), any());
@@ -2075,11 +2105,10 @@ public class RepositoryTemplateBuilderImplTest {
 				.thenReturn(Optional.of(sharedResouces));
 
 		// call under test
-		builderSpy.buildEnvironments(sharedResouces);
+		builderSpy.buildEnvironments(sharedResouces, List.of(e1, e2));
 
 		verify(mockSecretBuilder).createSecrets();
 		verify(mockTimeToLive).createTimeToLiveParameter();
-		verify(builderSpy).createEcsEnvironments(secretsSouce);
 		verify(builderSpy, times(2)).buildAndDeployStack(any(), any(), any(), any());
 		verify(builderSpy).buildAndDeployStack(mockContext, e1.getName(), TEMPLATE_ECS_FARGATE_ENVIRONMENT, ttl);
 		verify(builderSpy).buildAndDeployStack(mockContext, e2.getName(), TEMPLATE_ECS_FARGATE_ENVIRONMENT, ttl);
@@ -2108,6 +2137,7 @@ public class RepositoryTemplateBuilderImplTest {
 	@Test
 	public void testBuildEcsEnvironmentTemplateWithEmailImagesBaseUrl() throws Exception {
 
+		when(config.getProperty(Constants.PROPERTY_KEY_DEPLOYMENT_BEANSTALK_OR_ECS)).thenReturn("ECS_FARGATE");
 		when(config.getProperty(PROPERTY_KEY_STACK)).thenReturn(stack);
 		when(config.getProperty(PROPERTY_KEY_INSTANCE)).thenReturn(instance);
 		when(config.getIntegerProperty(PROPERTY_KEY_ECS_TASK_CPU)).thenReturn(1024);
@@ -2125,11 +2155,6 @@ public class RepositoryTemplateBuilderImplTest {
 			when(config.getProperty(PROPERTY_KEY_BEANSTALK_SSL_ARN + type.getShortName())).thenReturn("the:ssl:arn");
 			when(config.getProperty(PROPERTY_KEY_ROUTE_53_HOSTED_ZONE + type.getShortName())).thenReturn("synapes.org");
 		}
-
-		when(mockDockerImageBuilder.buildAndPushImage(any(), any(), anyInt(), any(), any()))
-				.thenReturn("123456.dkr.ecr.us-east-1.amazonaws.com/dev-synapse-repo:dev-101-version-repo-0");
-
-		
 
 		when(config.getProperty(PROPERTY_KEY_STACK)).thenReturn(stack);
 		when(config.getProperty(PROPERTY_KEY_INSTANCE)).thenReturn(instance);
@@ -2155,7 +2180,9 @@ public class RepositoryTemplateBuilderImplTest {
 		when(config.getProperty(PROPERTY_KEY_DOCUSIGN_OAUTH_BASE_PATH)).thenReturn("docusignOauthBasePath");
 		when(mockLoadBalancerAlarmsConfig.getOrDefault(any(), any())).thenReturn(java.util.Collections.emptyList());
 
-				EcsEnvironmentDescriptor environment = builder.createEcsEnvironments(secretsSouce).get(0);
+		EcsEnvironmentDescriptor environment = builder.createEcsEnvironments().get(0)
+				.withDockerImageUri("123456.dkr.ecr.us-east-1.amazonaws.com/dev-synapse-repo:dev-101-version-repo-0")
+				.withSecretsSource(secretsSouce);
 		VelocityContext context = builder.createEcsEnvironmentContext(sharedResouces, environment);
 		StringWriter writer = new StringWriter();
 
@@ -2257,8 +2284,8 @@ public class RepositoryTemplateBuilderImplTest {
 
 	/**
 	 * Stubs everything buildAndDeploy() reads for a prod stack that builds repo, workers and portal
-	 * with the given global deployment target. Combine with setupBeanstalkEnvironments() or
-	 * setupWarBuiltEcsEnvironments() for the target.
+	 * with the given global deployment target. Combine with setupBeanstalkEnvironments() and/or
+	 * setupEcsEnvironments() for the targets the environments resolve to.
 	 */
 	private void setupBuildAndDeployProd(DeploymentTarget globalTarget) throws InterruptedException {
 		when(config.getProperty(Constants.PROPERTY_KEY_DEPLOYMENT_BEANSTALK_OR_ECS)).thenReturn(globalTarget.name());
@@ -2287,9 +2314,10 @@ public class RepositoryTemplateBuilderImplTest {
 			when(config.getIntegerProperty(PROPERTY_KEY_BEANSTALK_NUMBER + type.getShortName())).thenReturn(0);
 			when(config.getIntegerProperty(PROPERTY_KEY_BEANSTALK_MIN_INSTANCES + type.getShortName())).thenReturn(0);
 			when(config.getIntegerProperty(PROPERTY_KEY_BEANSTALK_MAX_INSTANCES + type.getShortName())).thenReturn(0);
-			when(config.getProperty(PROPERTY_KEY_BEANSTALK_VERSION + type.getShortName()))
+			// A prebuilt image reads neither its WAR version nor, when it has an ECS health check URL, this one.
+			lenient().when(config.getProperty(PROPERTY_KEY_BEANSTALK_VERSION + type.getShortName()))
 					.thenReturn("version-" + type.getShortName());
-			when(config.getProperty(PROPERTY_KEY_BEANSTALK_HEALTH_CHECK_URL + type.getShortName()))
+			lenient().when(config.getProperty(PROPERTY_KEY_BEANSTALK_HEALTH_CHECK_URL + type.getShortName()))
 					.thenReturn("url-" + type.getShortName());
 			when(config.getProperty(PROPERTY_KEY_BEANSTALK_SSL_ARN + type.getShortName())).thenReturn("the:ssl:arn");
 			when(config.getProperty(PROPERTY_KEY_ROUTE_53_HOSTED_ZONE + type.getShortName())).thenReturn("synapes.org");
@@ -2345,6 +2373,33 @@ public class RepositoryTemplateBuilderImplTest {
 				.thenAnswer(invocation -> "123456.dkr.ecr.us-east-1.amazonaws.com/prod-synapse-"
 						+ invocation.<EnvironmentType>getArgument(0).getShortName() + ":prod-101-"
 						+ invocation.getArgument(1) + "-" + invocation.getArgument(2));
+	}
+
+	/**
+	 * Stubs every optional property (Configuration.getOptionalProperty) at once, so that properties
+	 * read before or after the ones a test sets cannot trip strict stubbing.
+	 */
+	private void stubOptionalProperties(Map<String, String> properties) {
+		when(config.getOptionalProperty(anyString()))
+				.thenAnswer(invocation -> Optional.ofNullable(properties.get(invocation.<String>getArgument(0))));
+	}
+
+	/**
+	 * The properties of repo-defaults.properties, which every deployment starts from.
+	 */
+	private static Map<String, String> shippedDefaults() {
+		return Maps.fromProperties(PropertyUtils.loadPropertiesFromClasspath(DEFAULT_REPO_PROPERTIES));
+	}
+
+	/**
+	 * The shipped defaults plus what a deployment sets to run the portal on ECS from a prebuilt image.
+	 * The property names are spelled out because operators pass them to Stack-Builder.
+	 */
+	private static Map<String, String> prebuiltPortalProperties() {
+		Map<String, String> properties = new HashMap<>(shippedDefaults());
+		properties.put("org.sagebionetworks.deployment.target.portal", "ECS_FARGATE");
+		properties.put("org.sagebionetworks.ecs.image.tag.portal", PORTAL_IMAGE_TAG);
+		return properties;
 	}
 
 	private static Map<String, String> readGoldenDigests(String scenario) throws IOException {
@@ -2404,12 +2459,14 @@ public class RepositoryTemplateBuilderImplTest {
 	}
 
 	/**
-	 * A prod stack on Beanstalk renders the pinned templates.
+	 * A prod stack on Beanstalk with the shipped defaults and no deployment-specific per-type
+	 * property renders the pinned templates.
 	 */
 	@Test
 	public void testBuildAndDeployBeanstalkMatchesGolden() throws Exception {
 		setupBuildAndDeployProd(DeploymentTarget.BEANSTALK);
 		setupBeanstalkEnvironments();
+		stubOptionalProperties(shippedDefaults());
 
 		// call under test
 		builder.buildAndDeploy();
@@ -2418,16 +2475,488 @@ public class RepositoryTemplateBuilderImplTest {
 	}
 
 	/**
-	 * A prod stack on ECS with WAR-built images renders the pinned templates.
+	 * A prod stack on ECS with WAR-built images, the shipped defaults and no deployment-specific
+	 * per-type property renders the pinned templates.
 	 */
 	@Test
 	public void testBuildAndDeployEcsMatchesGolden() throws Exception {
 		setupBuildAndDeployProd(DeploymentTarget.ECS_FARGATE);
 		setupWarBuiltEcsEnvironments();
+		stubOptionalProperties(shippedDefaults());
 
 		// call under test
 		builder.buildAndDeploy();
 
 		assertTemplatesMatchGolden("ecs", 4);
+	}
+
+	@Test
+	public void testGetDeploymentTargetDefaultsToGlobal() {
+		for (DeploymentTarget globalTarget : DeploymentTarget.values()) {
+			when(config.getProperty(Constants.PROPERTY_KEY_DEPLOYMENT_BEANSTALK_OR_ECS)).thenReturn(globalTarget.name());
+			for (EnvironmentType type : EnvironmentType.values()) {
+				// call under test
+				assertEquals(globalTarget, builder.getDeploymentTarget(type), type.name());
+			}
+		}
+	}
+
+	@Test
+	public void testGetDeploymentTargetPerType() {
+		when(config.getProperty(Constants.PROPERTY_KEY_DEPLOYMENT_BEANSTALK_OR_ECS)).thenReturn("BEANSTALK");
+		stubOptionalProperties(Map.of("org.sagebionetworks.deployment.target.portal", "ECS_FARGATE"));
+
+		// call under test
+		assertEquals(DeploymentTarget.ECS_FARGATE, builder.getDeploymentTarget(EnvironmentType.PORTAL));
+		assertEquals(DeploymentTarget.BEANSTALK, builder.getDeploymentTarget(EnvironmentType.REPOSITORY_SERVICES));
+		assertEquals(DeploymentTarget.BEANSTALK, builder.getDeploymentTarget(EnvironmentType.REPOSITORY_WORKERS));
+		assertEquals(DeploymentTarget.BEANSTALK, builder.getRepositoryAndWorkersDeploymentTarget());
+		assertTrue(builder.isAnyEnvironmentDeployedTo(DeploymentTarget.BEANSTALK));
+		assertTrue(builder.isAnyEnvironmentDeployedTo(DeploymentTarget.ECS_FARGATE));
+	}
+
+	@Test
+	public void testGetRepositoryAndWorkersDeploymentTargetMismatch() {
+		when(config.getProperty(Constants.PROPERTY_KEY_DEPLOYMENT_BEANSTALK_OR_ECS)).thenReturn("BEANSTALK");
+		stubOptionalProperties(Map.of("org.sagebionetworks.deployment.target.workers", "ECS_FARGATE"));
+
+		IllegalStateException exception = assertThrows(IllegalStateException.class, () -> {
+			// call under test
+			builder.getRepositoryAndWorkersDeploymentTarget();
+		});
+		assertEquals("repo and workers share an IAM role, so they must use the same deployment target, but repo uses"
+				+ " BEANSTALK and workers uses ECS_FARGATE", exception.getMessage());
+	}
+
+	@Test
+	public void testGetPerTypeProperty() {
+		when(config.getProperty(PROPERTY_KEY_ECS_TASK_CPU)).thenReturn("8192");
+		stubOptionalProperties(Map.of("org.sagebionetworks.ecs.task.cpu.portal", "1024"));
+
+		// call under test
+		assertEquals("1024",
+				builder.getPerTypeProperty(PROPERTY_KEY_ECS_TASK_CPU_PER_TYPE, EnvironmentType.PORTAL, PROPERTY_KEY_ECS_TASK_CPU));
+		assertEquals("8192", builder.getPerTypeProperty(PROPERTY_KEY_ECS_TASK_CPU_PER_TYPE,
+				EnvironmentType.REPOSITORY_SERVICES, PROPERTY_KEY_ECS_TASK_CPU));
+	}
+
+	@Test
+	public void testGetPrebuiltImageTagPortalOnly() {
+		stubOptionalProperties(Map.of("org.sagebionetworks.ecs.image.tag.repo", "repo-tag",
+				"org.sagebionetworks.ecs.image.tag.workers", "workers-tag", "org.sagebionetworks.ecs.image.tag.portal",
+				PORTAL_IMAGE_TAG));
+
+		// call under test
+		assertEquals(Optional.of(PORTAL_IMAGE_TAG), builder.getPrebuiltImageTag(EnvironmentType.PORTAL));
+		// The prebuilt-image contract is the portal's image, so repo and workers never read a tag
+		assertEquals(Optional.empty(), builder.getPrebuiltImageTag(EnvironmentType.REPOSITORY_SERVICES));
+		assertEquals(Optional.empty(), builder.getPrebuiltImageTag(EnvironmentType.REPOSITORY_WORKERS));
+	}
+
+	@Test
+	public void testGetPrebuiltImageContainerPorts() {
+		List<EcsEnvironmentDescriptor> environments = List.of(
+				new EcsEnvironmentDescriptor().withType(EnvironmentType.REPOSITORY_SERVICES).withContainerPort(443),
+				new EcsEnvironmentDescriptor().withType(EnvironmentType.PORTAL).withPrebuiltImageTag(PORTAL_IMAGE_TAG)
+						.withContainerPort(3000));
+
+		// call under test
+		assertEquals(Set.of(3000), RepositoryTemplateBuilderImpl.getPrebuiltImageContainerPorts(environments));
+		assertEquals(Collections.emptySet(),
+				RepositoryTemplateBuilderImpl.getPrebuiltImageContainerPorts(environments.subList(0, 1)));
+	}
+
+	/**
+	 * Stubs the per-environment properties createEcsEnvironments reads for the portal.
+	 */
+	private void setupPortalEnvironment() {
+		when(config.getProperty(PROPERTY_KEY_STACK)).thenReturn(stack);
+		when(config.getProperty(PROPERTY_KEY_INSTANCE)).thenReturn(instance);
+		when(config.getIntegerProperty(PROPERTY_KEY_BEANSTALK_NUMBER + "portal")).thenReturn(0);
+		when(config.getIntegerProperty(PROPERTY_KEY_BEANSTALK_MIN_INSTANCES + "portal")).thenReturn(1);
+		when(config.getIntegerProperty(PROPERTY_KEY_BEANSTALK_MAX_INSTANCES + "portal")).thenReturn(2);
+		when(config.getProperty(PROPERTY_KEY_BEANSTALK_SSL_ARN + "portal")).thenReturn("the:ssl:arn");
+		when(config.getProperty(PROPERTY_KEY_ROUTE_53_HOSTED_ZONE + "portal")).thenReturn("synapes.org");
+	}
+
+	@Test
+	public void testCreateEcsEnvironmentsPrebuiltPortal() {
+		when(config.getProperty(Constants.PROPERTY_KEY_DEPLOYMENT_BEANSTALK_OR_ECS)).thenReturn("BEANSTALK");
+		stubOptionalProperties(prebuiltPortalProperties());
+		setupPortalEnvironment();
+
+		// call under test
+		List<EcsEnvironmentDescriptor> descriptors = builder.createEcsEnvironments();
+
+		// repo and workers stay on Beanstalk
+		assertEquals(1, descriptors.size());
+		EcsEnvironmentDescriptor desc = descriptors.get(0);
+		assertEquals("portal", desc.getType());
+		assertEquals("portal-dev-101-0", desc.getName());
+		assertEquals("PortalDev1010", desc.getRefName());
+		assertTrue(desc.isPrebuiltImage());
+		assertEquals(PORTAL_IMAGE_TAG, desc.getPrebuiltImageTag());
+		assertEquals("HTTP", desc.getContainerProtocol());
+		// The portal values of repo-defaults.properties
+		assertEquals("/healthz", desc.getHealthCheckUrl());
+		assertEquals(1024, desc.getCpu());
+		assertEquals(2048, desc.getMemory());
+		assertEquals(3000, desc.getContainerPort());
+		assertEquals(1, desc.getMinTasks());
+		assertEquals(2, desc.getMaxTasks());
+		assertEquals("the:ssl:arn", desc.getSslCertificateARN());
+		assertEquals("synapes.org", desc.getHostedZone());
+		// A prebuilt image needs no WAR version, and resolvePrebuiltImages sets its URI
+		assertNull(desc.getVersion());
+		assertNull(desc.getDockerImageUri());
+		verify(config, never()).getProperty(PROPERTY_KEY_BEANSTALK_VERSION + "portal");
+		verifyZeroInteractions(mockDockerImageBuilder);
+	}
+
+	@Test
+	public void testCreateEcsEnvironmentsPrebuiltHealthCheckFallsBackToBeanstalkUrl() {
+		when(config.getProperty(Constants.PROPERTY_KEY_DEPLOYMENT_BEANSTALK_OR_ECS)).thenReturn("BEANSTALK");
+		Map<String, String> properties = prebuiltPortalProperties();
+		properties.remove("org.sagebionetworks.ecs.health.check.url.portal");
+		stubOptionalProperties(properties);
+		setupPortalEnvironment();
+		when(config.getProperty(PROPERTY_KEY_BEANSTALK_HEALTH_CHECK_URL + "portal")).thenReturn("/");
+
+		// call under test
+		List<EcsEnvironmentDescriptor> descriptors = builder.createEcsEnvironments();
+
+		assertEquals("/", descriptors.get(0).getHealthCheckUrl());
+	}
+
+	@Test
+	public void testCreateEcsEnvironmentsWarBuiltPortalUsesGlobalSizing() {
+		when(config.getProperty(Constants.PROPERTY_KEY_DEPLOYMENT_BEANSTALK_OR_ECS)).thenReturn("BEANSTALK");
+		Map<String, String> properties = prebuiltPortalProperties();
+		properties.remove("org.sagebionetworks.ecs.image.tag.portal");
+		stubOptionalProperties(properties);
+		setupPortalEnvironment();
+		when(config.getProperty(PROPERTY_KEY_BEANSTALK_VERSION + "portal")).thenReturn("version-portal");
+		when(config.getProperty(PROPERTY_KEY_BEANSTALK_HEALTH_CHECK_URL + "portal")).thenReturn("url-portal");
+		when(config.getIntegerProperty(PROPERTY_KEY_ECS_TASK_CPU)).thenReturn(8192);
+		when(config.getIntegerProperty(PROPERTY_KEY_ECS_TASK_MEMORY)).thenReturn(24576);
+		when(config.getIntegerProperty(PROPERTY_KEY_ECS_CONTAINER_PORT)).thenReturn(443);
+
+		// call under test
+		List<EcsEnvironmentDescriptor> descriptors = builder.createEcsEnvironments();
+
+		assertEquals(1, descriptors.size());
+		EcsEnvironmentDescriptor desc = descriptors.get(0);
+		assertFalse(desc.isPrebuiltImage());
+		assertEquals("HTTPS", desc.getContainerProtocol());
+		assertEquals("version-portal", desc.getVersion());
+		// The image build bakes the global port and heap into a WAR-built image, so the portal keys don't apply
+		assertEquals("url-portal", desc.getHealthCheckUrl());
+		assertEquals(8192, desc.getCpu());
+		assertEquals(24576, desc.getMemory());
+		assertEquals(443, desc.getContainerPort());
+	}
+
+	@Test
+	public void testResolvePrebuiltImages() {
+		when(config.getProperty(PROPERTY_KEY_STACK)).thenReturn(stack);
+		when(mockDockerImageBuilder.getPrebuiltImageUri(EnvironmentType.PORTAL, stack, PORTAL_IMAGE_TAG))
+				.thenReturn(PORTAL_IMAGE_URI);
+		EcsEnvironmentDescriptor repo = new EcsEnvironmentDescriptor().withType(EnvironmentType.REPOSITORY_SERVICES)
+				.withVersion("version-repo");
+		EcsEnvironmentDescriptor portal = new EcsEnvironmentDescriptor().withType(EnvironmentType.PORTAL)
+				.withPrebuiltImageTag(PORTAL_IMAGE_TAG);
+
+		// call under test
+		builder.resolvePrebuiltImages(List.of(repo, portal));
+
+		assertEquals(PORTAL_IMAGE_URI, portal.getDockerImageUri());
+		// buildEcsEnvironments builds the WAR-built image later
+		assertNull(repo.getDockerImageUri());
+		verify(mockDockerImageBuilder).getPrebuiltImageUri(any(), any(), any());
+	}
+
+	@Test
+	public void testBuildAndDeployMissingPrebuiltImageDeploysNothing() throws Exception {
+		when(config.getProperty(Constants.PROPERTY_KEY_DEPLOYMENT_BEANSTALK_OR_ECS)).thenReturn("BEANSTALK");
+		stubOptionalProperties(prebuiltPortalProperties());
+		setupPortalEnvironment();
+		IllegalArgumentException missingImage = new IllegalArgumentException("missing");
+		when(mockDockerImageBuilder.getPrebuiltImageUri(EnvironmentType.PORTAL, stack, PORTAL_IMAGE_TAG))
+				.thenThrow(missingImage);
+
+		IllegalArgumentException exception = assertThrows(IllegalArgumentException.class, () -> {
+			// call under test
+			builder.buildAndDeploy();
+		});
+
+		assertSame(missingImage, exception);
+		verify(mockCloudFormationClientWrapper, never()).createOrUpdateStack(any());
+	}
+
+	@Test
+	public void testCreateEcsEnvironmentContextPrebuiltImage() {
+		when(config.getProperty(PROPERTY_KEY_STACK)).thenReturn(stack);
+		when(config.getProperty(PROPERTY_KEY_INSTANCE)).thenReturn(instance);
+		when(config.getProperty(PROPERTY_KEY_VPC_SUBNET_COLOR)).thenReturn(vpcSubnetColor);
+		when(config.getProperty((PROPERTY_KEY_OAUTH_ENDPOINT))).thenReturn("https://oauthendpoint");
+		when(config
+				.getIntegerProperty(PROPERTY_KEY_BEANSTALK_NUMBER + EnvironmentType.REPOSITORY_SERVICES.getShortName()))
+				.thenReturn(0);
+		when(mockSecretBuilder.getCMKAlias()).thenReturn(keyAlias);
+		when(mockCloudFormationClientWrapper.getOutput(anyString(), anyString())).thenReturn("subnet1,subnet2");
+		when(config.getProperty(PROPERTY_KEY_DATA_CDN_PRIVATE_KEY_ID)).thenReturn("dataCdnPrivateKeyId");
+		when(config.getProperty(SAGEBIO_COGNITO_APP_DISCOVERY_DOCUMENT)).thenReturn("discoveryDocumentUrl");
+		when(config.getProperty(PROPERTY_KEY_DOCUSIGN_API_BASE_PATH)).thenReturn("docusignApiBasePath");
+		when(config.getProperty(PROPERTY_KEY_DOCUSIGN_OAUTH_BASE_PATH)).thenReturn("docusignOauthBasePath");
+		when(mockLoadBalancerAlarmsConfig.getOrDefault(any(), any())).thenReturn(Collections.emptyList());
+		// The portal has Tomcat log descriptors, which only its WAR-built image writes
+		lenient().when(mockCwlContextProvider.getLogDescriptors(any(EnvironmentType.class))).thenReturn(logDescriptors);
+
+		EcsEnvironmentDescriptor environment = new EcsEnvironmentDescriptor().withType(EnvironmentType.PORTAL)
+				.withName("portal-dev-101-0").withRefName("PortalDev1010").withNumber(0)
+				.withPrebuiltImageTag(PORTAL_IMAGE_TAG);
+
+		// call under test
+		VelocityContext context = builder.createEcsEnvironmentContext(sharedResouces, environment);
+
+		// No log sidecars: a prebuilt image logs to stdout
+		assertEquals(Collections.emptyList(), context.get(CLOUDWATCH_LOGS_DESCRIPTORS));
+	}
+
+	@Test
+	public void testBuildEnvironmentsMixedTargets() throws InterruptedException {
+		when(config.getProperty(Constants.PROPERTY_KEY_DEPLOYMENT_BEANSTALK_OR_ECS)).thenReturn("BEANSTALK");
+		stubOptionalProperties(prebuiltPortalProperties());
+		when(mockSecretBuilder.createSecrets()).thenReturn(secretsSouce);
+		when(mockTimeToLive.createTimeToLiveParameter()).thenReturn(Optional.empty());
+
+		EnvironmentDescriptor repo = new EnvironmentDescriptor().withName("repo");
+		EnvironmentDescriptor workers = new EnvironmentDescriptor().withName("workers");
+		doReturn(List.of(repo, workers)).when(builderSpy).createEnvironments(any());
+		EcsEnvironmentDescriptor portal = new EcsEnvironmentDescriptor().withName("portal")
+				.withType(EnvironmentType.PORTAL).withPrebuiltImageTag(PORTAL_IMAGE_TAG).withDockerImageUri(PORTAL_IMAGE_URI);
+
+		VelocityContext mockContext = Mockito.mock(VelocityContext.class);
+		doReturn(mockContext).when(builderSpy).createEnvironmentContext(any(), any());
+		doReturn(mockContext).when(builderSpy).createEcsEnvironmentContext(any(), any());
+		doNothing().when(builderSpy).buildAndDeployStack(any(), any(), any(), any());
+		when(mockCloudFormationClientWrapper.waitForStackToComplete(anyString()))
+				.thenReturn(Optional.of(sharedResouces));
+
+		// call under test
+		List<String> names = builderSpy.buildEnvironments(sharedResouces, List.of(portal));
+
+		assertEquals(List.of("repo", "workers", "portal"), names);
+		verify(builderSpy).buildAndDeployStack(mockContext, "repo", TEMPLATE_BEANSTALK_ENVIRONMENT, null);
+		verify(builderSpy).buildAndDeployStack(mockContext, "workers", TEMPLATE_BEANSTALK_ENVIRONMENT, null);
+		verify(builderSpy).buildAndDeployStack(mockContext, "portal", TEMPLATE_ECS_FARGATE_ENVIRONMENT, null);
+		// Only the ECS path waits for its stacks
+		verify(mockCloudFormationClientWrapper).waitForStackToComplete("portal");
+		verify(mockCloudFormationClientWrapper, never()).waitForStackToComplete("repo");
+		verify(mockCloudFormationClientWrapper, never()).waitForStackToComplete("workers");
+	}
+
+	/**
+	 * Stubs buildAndDeploy() for prod with repo and workers on Beanstalk and the portal on ECS from a
+	 * prebuilt image, configured by the given properties.
+	 */
+	private void setupPrebuiltPortalWithBeanstalkRepoAndWorkers(Map<String, String> properties)
+			throws InterruptedException {
+		setupBuildAndDeployProd(DeploymentTarget.BEANSTALK);
+		setupBeanstalkEnvironments();
+		stubOptionalProperties(properties);
+		when(mockDockerImageBuilder.getPrebuiltImageUri(EnvironmentType.PORTAL, "prod", PORTAL_IMAGE_TAG))
+				.thenReturn(PORTAL_IMAGE_URI);
+		when(mockLoadBalancerAlarmsConfig.getOrDefault(any(), any())).thenReturn(Collections.emptyList());
+	}
+
+	private static JSONObject getSharedResource(Map<String, String> templates, String resourceName) {
+		return new JSONObject(templates.get("prod-101-shared-resources")).getJSONObject("Resources")
+				.getJSONObject(resourceName);
+	}
+
+	private static int countRulesForPort(JSONArray rules, String port) {
+		int count = 0;
+		for (int i = 0; i < rules.length(); i++) {
+			JSONObject rule = rules.getJSONObject(i);
+			if (port.equals(rule.getString("FromPort")) && port.equals(rule.getString("ToPort"))) {
+				count++;
+			}
+		}
+		return count;
+	}
+
+	/**
+	 * The rules the shared template already has for 443 cover a prebuilt image on that port; a second
+	 * rule for the same port would fail the stack.
+	 */
+	@Test
+	public void testBuildAndDeployPrebuiltPortalOnPort443AddsNoRule() throws Exception {
+		Map<String, String> properties = prebuiltPortalProperties();
+		properties.put("org.sagebionetworks.ecs.container.port.portal", "443");
+		setupPrebuiltPortalWithBeanstalkRepoAndWorkers(properties);
+
+		// call under test
+		builder.buildAndDeploy();
+
+		Map<String, String> templates = captureTemplatesByStackName(4);
+		JSONObject serviceGroup = getSharedResource(templates, "prod101ServiceSecurityGroup").getJSONObject("Properties");
+		assertEquals(1, countRulesForPort(serviceGroup.getJSONArray("SecurityGroupIngress"), "443"));
+		JSONObject loadBalancerGroup = getSharedResource(templates, "prod101LoadBalancerSecurityGroup")
+				.getJSONObject("Properties");
+		assertEquals(1, countRulesForPort(loadBalancerGroup.getJSONArray("SecurityGroupEgress"), "443"));
+	}
+
+	/**
+	 * The portal's ECS task role serves internet traffic, so it holds only what the Node server needs:
+	 * AppConfig reads, plus what ECS Exec needs to open a session and log it to the portal's log
+	 * groups. It gets no secrets, so the CMK does not exempt it.
+	 */
+	@Test
+	public void testBuildAndDeployEcsPortalTaskRoleIsLeastPrivilege() throws Exception {
+		setupBuildAndDeployProd(DeploymentTarget.ECS_FARGATE);
+		setupWarBuiltEcsEnvironments();
+		stubOptionalProperties(shippedDefaults());
+
+		// call under test
+		builder.buildAndDeploy();
+
+		Map<String, String> templates = captureTemplatesByStackName(4);
+		JSONObject role = getSharedResource(templates, "prod101SynapesPortalEcsTaskRole").getJSONObject("Properties");
+		assertFalse(role.has("ManagedPolicyArns"));
+		JSONArray policies = role.getJSONArray("Policies");
+		assertEquals(2, policies.length());
+		JSONObject appConfigStatement = policies.getJSONObject(0).getJSONObject("PolicyDocument").getJSONArray("Statement")
+				.getJSONObject(0);
+		assertEquals("prod-101-portal-ecs-appconfig-policy", policies.getJSONObject(0).getString("PolicyName"));
+		assertEquals(new JSONArray(List.of("appconfig:StartConfigurationSession", "appconfig:GetLatestConfiguration"))
+				.toString(), appConfigStatement.getJSONArray("Action").toString());
+		JSONObject execPolicy = policies.getJSONObject(1);
+		assertEquals("prod-101-portal-ecs-exec-policy", execPolicy.getString("PolicyName"));
+		JSONArray execStatements = execPolicy.getJSONObject("PolicyDocument").getJSONArray("Statement");
+		assertEquals(3, execStatements.length());
+		assertEquals(new JSONArray(List.of("logs:DescribeLogGroups")).toString(),
+				execStatements.getJSONObject(1).getJSONArray("Action").toString());
+		assertEquals("*", execStatements.getJSONObject(1).getString("Resource"));
+		JSONObject sessionLogging = execStatements.getJSONObject(2);
+		assertEquals(new JSONArray(List.of("logs:CreateLogStream", "logs:DescribeLogStreams", "logs:PutLogEvents"))
+				.toString(), sessionLogging.getJSONArray("Action").toString());
+		String logGroupPrefix = "/ecs/portal-prod-101-";
+		assertEquals("arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:" + logGroupPrefix + "*:*",
+				sessionLogging.getJSONObject("Resource").getString("Fn::Sub"));
+		// The resource covers the log group the portal's container logs to
+		String portalLogGroup = new JSONObject(templates.get("portal-prod-101-0")).getJSONObject("Resources")
+				.getJSONObject("PortalProd1010LogGroup").getJSONObject("Properties").getString("LogGroupName");
+		assertTrue(portalLogGroup.startsWith(logGroupPrefix), portalLogGroup);
+		JSONObject keyPolicy = getSharedResource(templates, "prod101CMK").getJSONObject("Properties")
+				.getJSONObject("KeyPolicy");
+		assertTrue(keyPolicy.toString().contains("prod101SynapesRepoWorkersEcsTaskRole"));
+		assertFalse(keyPolicy.toString().contains("prod101SynapesPortalEcsTaskRole"));
+	}
+
+	/**
+	 * Repo and workers on Beanstalk with the portal on ECS from a prebuilt image: the shared stack holds
+	 * the resources of both targets, repo and workers render exactly as without the portal properties,
+	 * and the portal reaches its container over plain HTTP.
+	 */
+	@Test
+	public void testBuildAndDeployPrebuiltPortalWithBeanstalkRepoAndWorkers() throws Exception {
+		setupPrebuiltPortalWithBeanstalkRepoAndWorkers(prebuiltPortalProperties());
+
+		// call under test
+		builder.buildAndDeploy();
+
+		Map<String, String> templates = captureTemplatesByStackName(4);
+		// The image is checked before the first stack is deployed
+		InOrder inOrder = inOrder(mockDockerImageBuilder, mockCloudFormationClientWrapper);
+		inOrder.verify(mockDockerImageBuilder).getPrebuiltImageUri(EnvironmentType.PORTAL, "prod", PORTAL_IMAGE_TAG);
+		inOrder.verify(mockCloudFormationClientWrapper).createOrUpdateStack(any());
+		verify(mockCloudFormationClientWrapper).waitForStackToComplete("portal-prod-101-0");
+		verify(mockCloudFormationClientWrapper, never()).waitForStackToComplete("repo-prod-101-0");
+		verify(mockDockerImageBuilder, never()).buildAndPushImage(any(), any(), anyInt(), any(), any());
+
+		Map<String, String> goldenDigests = readGoldenDigests("beanstalk");
+		for (String stackName : List.of("repo-prod-101-0", "workers-prod-101-0")) {
+			String fileName = "beanstalk/" + stackName + ".json";
+			assertEquals(goldenDigests.get(fileName), digestTemplate("mixed/" + stackName + ".json", templates.get(stackName)),
+					stackName);
+		}
+
+		JSONObject portal = new JSONObject(templates.get("portal-prod-101-0"));
+		JSONObject portalResources = portal.getJSONObject("Resources");
+		JSONObject targetGroup = portalResources.getJSONObject("PortalProd1010TargetGroup").getJSONObject("Properties");
+		assertEquals("HTTP", targetGroup.getString("Protocol"));
+		assertEquals("HTTP", targetGroup.getString("HealthCheckProtocol"));
+		assertEquals(3000, targetGroup.getInt("Port"));
+		assertEquals("3000", targetGroup.getString("HealthCheckPort"));
+		assertEquals("/healthz", targetGroup.getString("HealthCheckPath"));
+
+		JSONObject taskDefinition = portalResources.getJSONObject("PortalProd1010TaskDefinition")
+				.getJSONObject("Properties");
+		assertEquals("1024", taskDefinition.getString("Cpu"));
+		assertEquals("2048", taskDefinition.getString("Memory"));
+		assertFalse(taskDefinition.has("EphemeralStorage"));
+		assertFalse(taskDefinition.has("Volumes"));
+		// No log sidecars
+		JSONArray containers = taskDefinition.getJSONArray("ContainerDefinitions");
+		assertEquals(1, containers.length());
+		JSONObject container = containers.getJSONObject(0);
+		assertEquals(PORTAL_IMAGE_URI, container.getString("Image"));
+		// The image has no curl; the target group health check covers the container
+		assertFalse(container.has("HealthCheck"));
+		assertFalse(container.has("MountPoints"));
+		assertEquals(3000, container.getJSONArray("PortMappings").getJSONObject(0).getInt("ContainerPort"));
+		JSONObject logOptions = container.getJSONObject("LogConfiguration").getJSONObject("Options");
+		assertFalse(logOptions.has("awslogs-multiline-pattern"));
+		Map<String, String> environment = new HashMap<>();
+		JSONArray environmentArray = container.getJSONArray("Environment");
+		for (int i = 0; i < environmentArray.length(); i++) {
+			JSONObject variable = environmentArray.getJSONObject(i);
+			environment.put(variable.getString("Name"), variable.getString("Value"));
+		}
+		assertEquals("prod", environment.get("SYNAPSE_STACK"));
+		assertEquals("101", environment.get("SYNAPSE_STACK_INSTANCE"));
+		assertEquals("3000", environment.get("PORT"));
+		assertEquals("1", environment.get("TRUSTED_PROXY_COUNT"));
+		// The portal gets no repo/workers settings or secrets
+		assertFalse(environment.containsKey("org.sagebionetworks.secrets.bucket"));
+		assertEquals(120, portalResources.getJSONObject("PortalProd1010Service").getJSONObject("Properties")
+				.getInt("HealthCheckGracePeriodSeconds"));
+		// The NLB binding imports the ALB by this export name
+		assertEquals("portal-prod-101-0-alb-arn", portal.getJSONObject("Outputs").getJSONObject("PortalProd1010AlbArn")
+				.getJSONObject("Export").getJSONObject("Name").getJSONArray("Fn::Join").getJSONArray(1).getString(1));
+
+		JSONObject shared = new JSONObject(templates.get("prod-101-shared-resources"));
+		JSONObject sharedResources = shared.getJSONObject("Resources");
+		assertTrue(sharedResources.has("prod101Application"));
+		assertTrue(sharedResources.has("prod101EcsCluster"));
+		assertTrue(sharedResources.has("prod101SynapesPortalEcsTaskRole"));
+		assertTrue(sharedResources.has("prod101SynapesEcsTaskExecutionRole"));
+		JSONObject sharedOutputs = shared.getJSONObject("Outputs");
+		assertTrue(sharedOutputs.has("BeanstalkApplicationId"));
+		assertTrue(sharedOutputs.has("EcsClusterArn"));
+		assertTrue(sharedOutputs.has("PortalEcsTaskRoleArn"));
+		// The CMK still grants the Beanstalk repo/workers role
+		assertEquals(new JSONArray(List.of("prod101SynapesRepoWorkersServiceRole")).toString(),
+				sharedResources.getJSONObject("prod101CMK").getJSONArray("DependsOn").toString());
+
+		JSONObject serviceIngress = findRuleForPort(sharedResources.getJSONObject("prod101ServiceSecurityGroup")
+				.getJSONObject("Properties").getJSONArray("SecurityGroupIngress"), "3000");
+		assertEquals(new JSONArray(List.of("prod101LoadBalancerSecurityGroup", "GroupId")).toString(),
+				serviceIngress.getJSONObject("SourceSecurityGroupId").getJSONArray("Fn::GetAtt").toString());
+		JSONObject loadBalancerEgress = findRuleForPort(sharedResources.getJSONObject("prod101LoadBalancerSecurityGroup")
+				.getJSONObject("Properties").getJSONArray("SecurityGroupEgress"), "3000");
+		assertEquals("us-east-1-synapse-prod-vpc-2-private-subnets-Green-CIDR",
+				loadBalancerEgress.getJSONObject("CidrIp").getString("Fn::ImportValue"));
+	}
+
+	private static JSONObject findRuleForPort(JSONArray rules, String port) {
+		for (int i = 0; i < rules.length(); i++) {
+			JSONObject rule = rules.getJSONObject(i);
+			if (port.equals(rule.getString("FromPort")) && port.equals(rule.getString("ToPort"))) {
+				return rule;
+			}
+		}
+		throw new AssertionError("No security group rule for port " + port + " in " + rules);
 	}
 }

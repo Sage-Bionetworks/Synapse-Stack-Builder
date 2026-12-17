@@ -12,14 +12,15 @@ import static org.sagebionetworks.template.Constants.CTXT_KEY_DATA_DISCOVERY_DOC
 import static org.sagebionetworks.template.Constants.CTXT_KEY_DOCUSIGN_API_BASE_PATH;
 import static org.sagebionetworks.template.Constants.CTXT_KEY_DOCUSIGN_OAUTH_BASE_PATH;
 import static org.sagebionetworks.template.Constants.CTXT_KEY_EMAIL_IMAGES_BASE_URL;
+import static org.sagebionetworks.template.Constants.BEANSTALK_ENVIRONMENTS_PRESENT;
 import static org.sagebionetworks.template.Constants.DATABASE_DESCRIPTORS;
 import static org.sagebionetworks.template.Constants.DATABASE_SUBNETS;
 import static org.sagebionetworks.template.Constants.DATA_CDN_DOMAIN_NAME_FMT;
 import static org.sagebionetworks.template.Constants.DB_ENDPOINT_SUFFIX;
 import static org.sagebionetworks.template.Constants.DELETION_POLICY;
-import static org.sagebionetworks.template.Constants.DEPLOYMENT_TARGET;
 import static org.sagebionetworks.template.Constants.EC2_INSTANCE_MEMORY;
 import static org.sagebionetworks.template.Constants.EC2_INSTANCE_TYPE;
+import static org.sagebionetworks.template.Constants.ECS_ENVIRONMENTS_PRESENT;
 import static org.sagebionetworks.template.Constants.EMAIL_IMAGES_URL_PATH;
 import static org.sagebionetworks.template.Constants.ENVIRONMENT;
 import static org.sagebionetworks.template.Constants.EXCEPTION_THROWER;
@@ -44,12 +45,18 @@ import static org.sagebionetworks.template.Constants.PROPERTY_KEY_DATA_CDN_PRIVA
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_DOCUSIGN_API_BASE_PATH;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_DOCUSIGN_OAUTH_BASE_PATH;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_DEPLOYMENT_BEANSTALK_OR_ECS;
+import static org.sagebionetworks.template.Constants.PROPERTY_KEY_DEPLOYMENT_TARGET_PER_TYPE;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_EC2_INSTANCE_MEMORY;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_EC2_INSTANCE_TYPE;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_OPENSEARCH_INSTANCE_TYPE;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_OPENSEARCH_MASTER_INSTANCE_TYPE;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_OPENSEARCH_AVAILABILITY_ZONE_COUNT;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_ECS_CONTAINER_PORT;
+import static org.sagebionetworks.template.Constants.PROPERTY_KEY_ECS_CONTAINER_PORT_PER_TYPE;
+import static org.sagebionetworks.template.Constants.PROPERTY_KEY_ECS_HEALTH_CHECK_URL_PER_TYPE;
+import static org.sagebionetworks.template.Constants.PROPERTY_KEY_ECS_IMAGE_TAG_PORTAL;
+import static org.sagebionetworks.template.Constants.PROPERTY_KEY_ECS_TASK_CPU_PER_TYPE;
+import static org.sagebionetworks.template.Constants.PROPERTY_KEY_ECS_TASK_MEMORY_PER_TYPE;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_ECS_TASK_CPU;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_ECS_TASK_MEMORY;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_ELASTICBEANSTALK_IMAGE_VERSION_AMAZONLINUX;
@@ -86,6 +93,8 @@ import static org.sagebionetworks.template.Constants.SOLUTION_STACK_NAME;
 import static org.sagebionetworks.template.Constants.STACK;
 import static org.sagebionetworks.template.Constants.STACK_CMK_ALIAS;
 import static org.sagebionetworks.template.Constants.STATIC_CONTENT_CDN_DOMAIN_NAME_FMT;
+import static org.sagebionetworks.template.Constants.PREBUILT_IMAGE_CONTAINER_PORTS;
+import static org.sagebionetworks.template.Constants.REPOSITORY_AND_WORKERS_DEPLOYMENT_TARGET;
 import static org.sagebionetworks.template.Constants.TEMPLATE_BEANSTALK_ENVIRONMENT;
 import static org.sagebionetworks.template.Constants.TEMPLATE_ECS_FARGATE_ENVIRONMENT;
 import static org.sagebionetworks.template.Constants.TEMPLATE_SHARED_RESOURCES_MAIN_JSON_VTP;
@@ -95,10 +104,13 @@ import static org.sagebionetworks.template.Constants.VPC_SUBNET_COLOR;
 import java.io.StringWriter;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.StringJoiner;
+import java.util.TreeSet;
 import java.util.stream.Collectors;
 
 import org.apache.logging.log4j.Logger;
@@ -220,9 +232,13 @@ public class RepositoryTemplateBuilderImpl implements RepositoryTemplateBuilder 
 
 	@Override
 	public void buildAndDeploy() throws InterruptedException {
+		// The ECS environments are described, and their prebuilt images checked, before any repository
+		// stack is deployed, so a missing image fails before the shared or environment stacks change.
+		List<EcsEnvironmentDescriptor> ecsEnvironments = createEcsEnvironments();
+		resolvePrebuiltImages(ecsEnvironments);
 
 		// Create the context from the input
-		VelocityContext context = createSharedContext();
+		VelocityContext context = createSharedContext(ecsEnvironments);
 
 		Parameter[] sharedParameters = createSharedParameters();
 		// Create the shared-resource stack
@@ -236,28 +252,64 @@ public class RepositoryTemplateBuilderImpl implements RepositoryTemplateBuilder 
 		validateDatabases((DatabaseDescriptor[]) context.get(DATABASE_DESCRIPTORS));
 
 		// Build each bean stalk environment.
-		List<String> environmentNames = buildEnvironments(sharedStackResults);
+		List<String> environmentNames = buildEnvironments(sharedStackResults, ecsEnvironments);
 	}
 	
 	/**
-	 * Build all of the environments
+	 * Build all of the environments. Each environment type deploys to its own target (see
+	 * getDeploymentTarget), so one stack can mix Beanstalk and ECS environments.
 	 * @param sharedStackResults
+	 * @param ecsEnvironments the ECS environments from createEcsEnvironments, with their prebuilt images resolved
 	 */
-	public List<String> buildEnvironments(Stack sharedStackResults) throws InterruptedException {
+	public List<String> buildEnvironments(Stack sharedStackResults, List<EcsEnvironmentDescriptor> ecsEnvironments)
+			throws InterruptedException {
 		// Create the repo/worker secrets
 		SourceBundle secretsSource = secretBuilder.createSecrets();
 
-		DeploymentTarget target = DeploymentTarget.valueOf(
-				config.getProperty(PROPERTY_KEY_DEPLOYMENT_BEANSTALK_OR_ECS));
-
-		switch (target) {
-			case ECS_FARGATE:
-				return buildEcsEnvironments(sharedStackResults, secretsSource);
-			case BEANSTALK:
-				return buildBeanstalkEnvironments(sharedStackResults, secretsSource);
-			default:
-				throw new IllegalArgumentException("Unknown deployment target: " + target);
+		List<String> environmentNames = new LinkedList<>();
+		if (isAnyEnvironmentDeployedTo(DeploymentTarget.BEANSTALK)) {
+			environmentNames.addAll(buildBeanstalkEnvironments(sharedStackResults, secretsSource));
 		}
+		if (!ecsEnvironments.isEmpty()) {
+			environmentNames.addAll(buildEcsEnvironments(sharedStackResults, ecsEnvironments, secretsSource));
+		}
+		return environmentNames;
+	}
+
+	/**
+	 * The deployment target of an environment type: its own
+	 * {@link Constants#PROPERTY_KEY_DEPLOYMENT_TARGET_PER_TYPE} property, or else the global
+	 * {@link Constants#PROPERTY_KEY_DEPLOYMENT_BEANSTALK_OR_ECS}.
+	 */
+	DeploymentTarget getDeploymentTarget(EnvironmentType type) {
+		return DeploymentTarget.valueOf(
+				getPerTypeProperty(PROPERTY_KEY_DEPLOYMENT_TARGET_PER_TYPE, type, PROPERTY_KEY_DEPLOYMENT_BEANSTALK_OR_ECS));
+	}
+
+	boolean isAnyEnvironmentDeployedTo(DeploymentTarget target) {
+		return Arrays.stream(EnvironmentType.values()).anyMatch(type -> getDeploymentTarget(type) == target);
+	}
+
+	/**
+	 * The deployment target of repo and workers, which must agree: both run as the one IAM role that the
+	 * shared stack grants access to the CMK, the temporary credentials role and OpenSearch.
+	 */
+	DeploymentTarget getRepositoryAndWorkersDeploymentTarget() {
+		DeploymentTarget repositoryTarget = getDeploymentTarget(EnvironmentType.REPOSITORY_SERVICES);
+		DeploymentTarget workersTarget = getDeploymentTarget(EnvironmentType.REPOSITORY_WORKERS);
+		if (repositoryTarget != workersTarget) {
+			throw new IllegalStateException("repo and workers share an IAM role, so they must use the same deployment target, but repo uses "
+					+ repositoryTarget + " and workers uses " + workersTarget);
+		}
+		return repositoryTarget;
+	}
+
+	/**
+	 * The environment type's own property (perTypeKey + short name), or else the fallback property.
+	 */
+	String getPerTypeProperty(String perTypeKey, EnvironmentType type, String fallbackKey) {
+		return config.getOptionalProperty(perTypeKey + type.getShortName())
+				.orElseGet(() -> config.getProperty(fallbackKey));
 	}
 
 	/**
@@ -278,12 +330,25 @@ public class RepositoryTemplateBuilderImpl implements RepositoryTemplateBuilder 
 	/**
 	 * Build ECS Fargate environments and wait for all to complete.
 	 */
-	List<String> buildEcsEnvironments(Stack sharedStackResults, SourceBundle secrets) throws InterruptedException {
+	List<String> buildEcsEnvironments(Stack sharedStackResults, List<EcsEnvironmentDescriptor> environments,
+			SourceBundle secrets) throws InterruptedException {
 		Parameter ttl = timeToLive.createTimeToLiveParameter().orElse(null);
+		String stack = config.getProperty(PROPERTY_KEY_STACK);
+		String instance = config.getProperty(PROPERTY_KEY_INSTANCE);
+
+		// Every image is pushed before the first stack is submitted
+		for (EcsEnvironmentDescriptor environment : environments) {
+			EnvironmentType type = environment.getEnvironmentType();
+			environment.withSecretsSource(type.shouldIncludeSecrets() ? secrets : null);
+			if (!environment.isPrebuiltImage()) {
+				environment.withDockerImageUri(dockerImageBuilder.buildAndPushImage(type, environment.getVersion(),
+						environment.getNumber(), stack, instance));
+			}
+		}
 
 		List<String> environmentNames = new LinkedList<>();
 		// Submit all environment stacks
-		for (EcsEnvironmentDescriptor environment : createEcsEnvironments(secrets)) {
+		for (EcsEnvironmentDescriptor environment : environments) {
 			VelocityContext context = createEcsEnvironmentContext(sharedStackResults, environment);
 			environmentNames.add(environment.getName());
 			buildAndDeployStack(context, environment.getName(), TEMPLATE_ECS_FARGATE_ENVIRONMENT, ttl);
@@ -297,50 +362,113 @@ public class RepositoryTemplateBuilderImpl implements RepositoryTemplateBuilder 
 	}
 
 	/**
-	 * Create ECS environment descriptors for repo, workers, and portal.
+	 * Describe the repo, workers, and portal environments whose target is ECS_FARGATE, from the
+	 * configuration alone. resolvePrebuiltImages then sets the image of a prebuilt-image environment,
+	 * and buildEcsEnvironments builds the others' images and adds the secrets.
 	 */
-	public List<EcsEnvironmentDescriptor> createEcsEnvironments(SourceBundle secrets) {
+	public List<EcsEnvironmentDescriptor> createEcsEnvironments() {
 		String stack = config.getProperty(PROPERTY_KEY_STACK);
 		String instance = config.getProperty(PROPERTY_KEY_INSTANCE);
-		int cpu = config.getIntegerProperty(PROPERTY_KEY_ECS_TASK_CPU);
-		int memory = config.getIntegerProperty(PROPERTY_KEY_ECS_TASK_MEMORY);
-		int containerPort = config.getIntegerProperty(PROPERTY_KEY_ECS_CONTAINER_PORT);
 
 		List<EcsEnvironmentDescriptor> descriptors = new LinkedList<>();
 		for (EnvironmentType type : EnvironmentType.values()) {
+			if (getDeploymentTarget(type) != DeploymentTarget.ECS_FARGATE) {
+				continue;
+			}
 			try {
 				int number = config.getIntegerProperty(PROPERTY_KEY_BEANSTALK_NUMBER + type.getShortName());
 				String name = new StringJoiner("-").add(type.getShortName()).add(stack).add(instance).add("" + number)
 						.toString();
 				String refName = Constants.createCamelCaseName(name, "-");
-				String version = config.getProperty(PROPERTY_KEY_BEANSTALK_VERSION + type.getShortName());
-				String healthCheckUrl = config.getProperty(PROPERTY_KEY_BEANSTALK_HEALTH_CHECK_URL + type.getShortName());
 				int minTasks = config.getIntegerProperty(PROPERTY_KEY_BEANSTALK_MIN_INSTANCES + type.getShortName());
 				int maxTasks = config.getIntegerProperty(PROPERTY_KEY_BEANSTALK_MAX_INSTANCES + type.getShortName());
 				String sslCertificateARN = config.getProperty(PROPERTY_KEY_BEANSTALK_SSL_ARN + type.getShortName());
 				String hostedZone = config.getProperty(PROPERTY_KEY_ROUTE_53_HOSTED_ZONE + type.getShortName());
 
-				// Build and push Docker image
-				String dockerImageUri = dockerImageBuilder.buildAndPushImage(type, version, number, stack, instance);
-
-				// Environment secrets
-				SourceBundle environmentSecrets = type.shouldIncludeSecrets() ? secrets : null;
-
-				descriptors.add(new EcsEnvironmentDescriptor()
+				EcsEnvironmentDescriptor descriptor = new EcsEnvironmentDescriptor()
 						.withName(name).withRefName(refName).withNumber(number)
 						.withType(type)
-						.withDockerImageUri(dockerImageUri)
-						.withHealthCheckUrl(healthCheckUrl)
 						.withMinTasks(minTasks).withMaxTasks(maxTasks)
-						.withCpu(cpu).withMemory(memory).withContainerPort(containerPort)
 						.withSslCertificateARN(sslCertificateARN)
-						.withHostedZone(hostedZone)
-						.withSecretsSource(environmentSecrets));
+						.withHostedZone(hostedZone);
+				Optional<String> prebuiltImageTag = getPrebuiltImageTag(type);
+				if (prebuiltImageTag.isPresent()) {
+					describePrebuiltImage(descriptor, prebuiltImageTag.get());
+				} else {
+					describeWarBuiltImage(descriptor);
+				}
+				descriptors.add(descriptor);
 			} catch (ConfigurationPropertyNotFound e) {
 				logger.warn("The ECS Environment " + type + " was not created because " + e.getMissingKey() + " was not found");
 			}
 		}
 		return descriptors;
+	}
+
+	/**
+	 * Only the portal has a prebuilt image: the template's prebuilt-image branch is the contract of the
+	 * React web client's Node server.
+	 */
+	Optional<String> getPrebuiltImageTag(EnvironmentType type) {
+		return EnvironmentType.PORTAL.equals(type) ? config.getOptionalProperty(PROPERTY_KEY_ECS_IMAGE_TAG_PORTAL)
+				: Optional.empty();
+	}
+
+	/**
+	 * An image pushed to ECR before the deployment. Unlike a WAR-built image, its port and sizing are
+	 * not baked in by DockerImageBuilder, so they can be set per environment type.
+	 */
+	private void describePrebuiltImage(EcsEnvironmentDescriptor descriptor, String imageTag) {
+		EnvironmentType type = descriptor.getEnvironmentType();
+		String healthCheckUrl = getPerTypeProperty(PROPERTY_KEY_ECS_HEALTH_CHECK_URL_PER_TYPE, type,
+				PROPERTY_KEY_BEANSTALK_HEALTH_CHECK_URL + type.getShortName());
+		int cpu = Integer.parseInt(getPerTypeProperty(PROPERTY_KEY_ECS_TASK_CPU_PER_TYPE, type, PROPERTY_KEY_ECS_TASK_CPU));
+		int memory = Integer
+				.parseInt(getPerTypeProperty(PROPERTY_KEY_ECS_TASK_MEMORY_PER_TYPE, type, PROPERTY_KEY_ECS_TASK_MEMORY));
+		int containerPort = Integer
+				.parseInt(getPerTypeProperty(PROPERTY_KEY_ECS_CONTAINER_PORT_PER_TYPE, type, PROPERTY_KEY_ECS_CONTAINER_PORT));
+		descriptor.withPrebuiltImageTag(imageTag)
+				.withHealthCheckUrl(healthCheckUrl)
+				.withCpu(cpu).withMemory(memory).withContainerPort(containerPort);
+	}
+
+	/**
+	 * An image that buildEcsEnvironments builds from the WAR of the environment's version.
+	 * DockerImageBuilder bakes the global container port and a JVM heap sized from the global task
+	 * memory into it, so the task uses the global ECS settings.
+	 */
+	private void describeWarBuiltImage(EcsEnvironmentDescriptor descriptor) {
+		EnvironmentType type = descriptor.getEnvironmentType();
+		String version = config.getProperty(PROPERTY_KEY_BEANSTALK_VERSION + type.getShortName());
+		String healthCheckUrl = config.getProperty(PROPERTY_KEY_BEANSTALK_HEALTH_CHECK_URL + type.getShortName());
+		int cpu = config.getIntegerProperty(PROPERTY_KEY_ECS_TASK_CPU);
+		int memory = config.getIntegerProperty(PROPERTY_KEY_ECS_TASK_MEMORY);
+		int containerPort = config.getIntegerProperty(PROPERTY_KEY_ECS_CONTAINER_PORT);
+		descriptor.withVersion(version)
+				.withHealthCheckUrl(healthCheckUrl)
+				.withCpu(cpu).withMemory(memory).withContainerPort(containerPort);
+	}
+
+	/**
+	 * Set the image of each prebuilt-image environment, failing when ECR has no image with its tag.
+	 */
+	void resolvePrebuiltImages(List<EcsEnvironmentDescriptor> environments) {
+		String stack = config.getProperty(PROPERTY_KEY_STACK);
+		for (EcsEnvironmentDescriptor environment : environments) {
+			if (environment.isPrebuiltImage()) {
+				environment.withDockerImageUri(dockerImageBuilder.getPrebuiltImageUri(environment.getEnvironmentType(),
+						stack, environment.getPrebuiltImageTag()));
+			}
+		}
+	}
+
+	/**
+	 * The container ports of the prebuilt-image environments, which the shared security groups open
+	 * from the load balancers.
+	 */
+	static Set<Integer> getPrebuiltImageContainerPorts(List<EcsEnvironmentDescriptor> ecsEnvironments) {
+		return ecsEnvironments.stream().filter(EcsEnvironmentDescriptor::isPrebuiltImage)
+				.map(EcsEnvironmentDescriptor::getContainerPort).collect(Collectors.toCollection(TreeSet::new));
 	}
 
 	/**
@@ -384,9 +512,11 @@ public class RepositoryTemplateBuilderImpl implements RepositoryTemplateBuilder 
 		TargetGroup targetGroup = new TargetGroup(environment.getEnvironmentType(), stack, instance, number);
 		context.put("targetGroup", targetGroup);
 
-		// CloudWatch log descriptors for sidecar containers
+		// CloudWatch log descriptors for sidecar containers, which tail Tomcat's log files. A prebuilt
+		// image logs to stdout only.
 		EnvironmentType envType = environment.getEnvironmentType();
-		context.put(CLOUDWATCH_LOGS_DESCRIPTORS, cwlContextProvider.getLogDescriptors(envType));
+		context.put(CLOUDWATCH_LOGS_DESCRIPTORS,
+				environment.isPrebuiltImage() ? Collections.emptyList() : cwlContextProvider.getLogDescriptors(envType));
 		context.put(CLOUDWATCH_LOG_RETENTION_DAYS, LOG_RETENTION_IN_DAYS);
 
 		// Load balancer alarms
@@ -495,9 +625,10 @@ public class RepositoryTemplateBuilderImpl implements RepositoryTemplateBuilder 
 	/**
 	 * Create the template context.
 	 * 
+	 * @param ecsEnvironments the ECS environments from createEcsEnvironments
 	 * @return
 	 */
-	VelocityContext createSharedContext() {
+	VelocityContext createSharedContext(List<EcsEnvironmentDescriptor> ecsEnvironments) {
 		VelocityContext context = new VelocityContext();
 		
 		String stack = config.getProperty(PROPERTY_KEY_STACK);
@@ -530,9 +661,12 @@ public class RepositoryTemplateBuilderImpl implements RepositoryTemplateBuilder 
 		
 		RegularExpressions.bindRegexToContext(context);
 
-		// Deployment target for conditional resources in shared template
-		String deploymentTarget = config.getProperty(PROPERTY_KEY_DEPLOYMENT_BEANSTALK_OR_ECS);
-		context.put(DEPLOYMENT_TARGET, deploymentTarget);
+		// The shared resources of each deployment target in use. The repo/workers target alone picks the
+		// IAM role that the CMK, temporary credentials and OpenSearch grant access to.
+		context.put(REPOSITORY_AND_WORKERS_DEPLOYMENT_TARGET, getRepositoryAndWorkersDeploymentTarget().name());
+		context.put(BEANSTALK_ENVIRONMENTS_PRESENT, isAnyEnvironmentDeployedTo(DeploymentTarget.BEANSTALK));
+		context.put(ECS_ENVIRONMENTS_PRESENT, isAnyEnvironmentDeployedTo(DeploymentTarget.ECS_FARGATE));
+		context.put(PREBUILT_IMAGE_CONTAINER_PORTS, getPrebuiltImageContainerPorts(ecsEnvironments));
 
 		// The prod OpenSearch domain is VPC-attached and pinned to specific data and dedicated
 		// master instance types, which are not offered in every AZ. Resolve the color's private
@@ -649,7 +783,8 @@ public class RepositoryTemplateBuilderImpl implements RepositoryTemplateBuilder 
 	}
 
 	/**
-	 * Create an Environment descriptor for reop, workers, and portal if they are defined.
+	 * Create an Environment descriptor for repo, workers, and portal if they are defined and their
+	 * target is BEANSTALK.
 	 * @param secrets 
 	 * 
 	 * @return
@@ -660,6 +795,9 @@ public class RepositoryTemplateBuilderImpl implements RepositoryTemplateBuilder 
 		List<EnvironmentDescriptor> environmentDescriptors = new LinkedList<>();
 		// create each type.
 		for (EnvironmentType type : EnvironmentType.values()) {
+			if (getDeploymentTarget(type) != DeploymentTarget.BEANSTALK) {
+				continue;
+			}
 			try {
 				int number = config.getIntegerProperty(PROPERTY_KEY_BEANSTALK_NUMBER + type.getShortName());
 				String name = new StringJoiner("-").add(type.getShortName()).add(stack).add(instance).add("" + number)

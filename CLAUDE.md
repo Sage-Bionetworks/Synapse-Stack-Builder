@@ -35,7 +35,7 @@ Stacks are deployed in dependency order:
 1. **Global Resources** — KMS keys, IAM roles, helper Lambdas
 2. **VPC** — Network infrastructure, subnets by color (red/blue/green/orange for AZs)
 3. **Shared Resources** — RDS databases, encryption, secrets
-4. **Environment Stacks** — repo services, workers, tables, migration environments. Each deploys to either **Elastic Beanstalk** or **ECS Fargate**, selected by the `PROPERTY_KEY_DEPLOYMENT_BEANSTALK_OR_ECS` property (`DeploymentTarget` enum). `RepositoryTemplateBuilderImpl.buildEnvironments()` branches into `buildBeanstalkEnvironments()` or `buildEcsEnvironments()`. See `src/main/java/org/sagebionetworks/template/repo/ecs/CLAUDE.md` for the Fargate path (Docker build → ECR).
+4. **Environment Stacks** — repo services, workers, tables, migration environments. Each environment type deploys to either **Elastic Beanstalk** or **ECS Fargate** (`DeploymentTarget` enum), selected by `org.sagebionetworks.deployment.target.<type>` with `PROPERTY_KEY_DEPLOYMENT_BEANSTALK_OR_ECS` as the fallback (`RepositoryTemplateBuilderImpl.getDeploymentTarget`), so one stack can mix targets. `RepositoryTemplateBuilderImpl.buildEnvironments()` runs `buildBeanstalkEnvironments()` and/or `buildEcsEnvironments()` for the types on each target. See `src/main/java/org/sagebionetworks/template/repo/ecs/CLAUDE.md` for the Fargate path (Docker build → ECR, or a prebuilt image).
 5. **CDN & Network** — CloudFront distributions, Network Load Balancers
 
 ### Entry Points

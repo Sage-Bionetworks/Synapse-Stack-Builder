@@ -44,7 +44,7 @@
 				"HealthCheckIntervalSeconds": 30,
 				"HealthCheckPath": "${environment.healthCheckUrl}",
 				"HealthCheckPort": "${environment.containerPort}",
-				"HealthCheckProtocol": "HTTPS",
+				"HealthCheckProtocol": "${environment.containerProtocol}",
 				"HealthCheckTimeoutSeconds": 5,
 				"HealthyThresholdCount": 2,
 				"UnhealthyThresholdCount": 5,
@@ -52,7 +52,7 @@
 					"HttpCode": "200,201"
 				},
 				"Port": ${environment.containerPort},
-				"Protocol": "HTTPS",
+				"Protocol": "${environment.containerProtocol}",
 				"TargetType": "ip",
 				"TargetGroupAttributes": [
 					{
@@ -154,25 +154,30 @@
 				},
 				"NetworkMode": "awsvpc",
 				"RequiresCompatibilities": ["FARGATE"],
+				#if(!$environment.prebuiltImage)
 				"EphemeralStorage": {
 					"SizeInGiB": 160
 				},
+				#end
 				"ExecutionRoleArn": {
 					"Fn::ImportValue": "${sharedExportPrefix}-ECS-Task-Execution-Role-ARN"
 				},
 				"TaskRoleArn": {
 					"Fn::ImportValue": "${sharedExportPrefix}-${environment.instanceProfileSuffix}-ECS-Task-Role-ARN"
 				},
+				#if(!$environment.prebuiltImage)
 				"Volumes": [
 					{
 						"Name": "app-logs"
 					}
 				],
+				#end
 				"ContainerDefinitions": [
 					{
 						"Name": "${environment.name}",
 						"Image": "${environment.dockerImageUri}",
 						"Essential": true,
+						#if(!$environment.prebuiltImage)
 						"HealthCheck": {
 							"Command": ["CMD-SHELL", "curl -fk https://localhost:${environment.containerPort}${environment.healthCheckUrl} || exit 1"],
 							"Interval": 30,
@@ -187,6 +192,7 @@
 								"ReadOnly": false
 							}
 						],
+						#end
 						"PortMappings": [
 							{
 								"ContainerPort": ${environment.containerPort},
@@ -200,8 +206,11 @@
 									"Ref": "${environment.refName}LogGroup"
 								},
 								"awslogs-region": "us-east-1",
-								"awslogs-stream-prefix": "ecs",
+								"awslogs-stream-prefix": "ecs"
+								#if(!$environment.prebuiltImage)
+								,
 								"awslogs-multiline-pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}"
+								#end
 							}
 						},
 						"Environment": [
@@ -217,6 +226,26 @@
 								"Name": "org.sagebionetworks.stack.repo.beanstalk.number",
 								"Value": "${repoBeanstalkNumber}"
 							}
+							#if ($environment.prebuiltImage)
+							,
+							{
+								"Name": "SYNAPSE_STACK",
+								"Value": "${stack}"
+							},
+							{
+								"Name": "SYNAPSE_STACK_INSTANCE",
+								"Value": "${instance}"
+							},
+							{
+								"Name": "PORT",
+								"Value": "${environment.containerPort}"
+							},
+							## The ALB is the one proxy that appends to X-Forwarded-For: the NLB in front of it passes TCP through.
+							{
+								"Name": "TRUSTED_PROXY_COUNT",
+								"Value": "1"
+							}
+							#end
 							#if ($environment.isTypeRepositoryOrWorkers())
 							,
 							{
@@ -426,7 +455,7 @@
 						}
 					}
 				],
-				"HealthCheckGracePeriodSeconds": 600
+				"HealthCheckGracePeriodSeconds": #if($environment.prebuiltImage)120#{else}600#end
 			}
 		},
 		"${environment.refName}ScalableTarget": {
