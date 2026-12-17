@@ -44,6 +44,7 @@ public class S3ConfigValidator {
 			validateIntArchiveConfiguration(bucket);
 			validateTagExpirationConfiguration(bucket);
 			validateNotificationsConfiguration(bucket);
+			validateCorsRules(bucket);
 		});
 		
 		if (config.getVirusScannerConfig() != null) {
@@ -67,6 +68,28 @@ public class S3ConfigValidator {
 		}
 	}
 	
+	private static final Set<String> CORS_METHODS = Set.of("GET", "PUT", "POST", "DELETE", "HEAD");
+
+	private void validateCorsRules(S3BucketDescriptor bucket) {
+		if (bucket.getCorsRules() == null) {
+			return;
+		}
+
+		// S3 rejects an empty CORS configuration, and removing a bucket's CORS is not something the builder does.
+		ValidateArgument.requiredNotEmpty(bucket.getCorsRules(), "The corsRules of bucket " + bucket.getName());
+
+		for (S3CorsRule rule : bucket.getCorsRules()) {
+			ValidateArgument.requiredNotEmpty(rule.getAllowedOrigins(), "The allowedOrigins of a CORS rule in bucket " + bucket.getName());
+			ValidateArgument.requiredNotEmpty(rule.getAllowedMethods(), "The allowedMethods of a CORS rule in bucket " + bucket.getName());
+			for (String method : rule.getAllowedMethods()) {
+				ValidateArgument.requirement(CORS_METHODS.contains(method),
+						"Unsupported CORS method " + method + " in bucket " + bucket.getName() + ", expected one of " + CORS_METHODS);
+			}
+			ValidateArgument.requirement(rule.getMaxAgeSeconds() == null || rule.getMaxAgeSeconds() >= 0,
+					"The maxAgeSeconds of a CORS rule in bucket " + bucket.getName() + " must not be negative");
+		}
+	}
+
 	private void validateTagExpirationConfiguration(S3BucketDescriptor bucket) {
 		if (bucket.getTagExpirationConfiguration() == null) {
 			return;

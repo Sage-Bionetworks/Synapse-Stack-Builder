@@ -86,7 +86,16 @@
 			"name": "${stack}.aws-glue.sagebase.org"
 		},
 		{
-			"name": "${stack}.grid.patch.sagebase.org"
+			"name": "${stack}.grid.patch.sagebase.org",
+			"corsRules": [
+				{
+					"id": "grid-patch-browser-download",
+					"allowedOrigins": ["*"],
+					"allowedMethods": ["GET", "HEAD"],
+					"allowedHeaders": ["*"],
+					"maxAgeSeconds": 300
+				}
+			]
 		},
 		{
 			"name": "${stack}.grid.snapshot.sagebase.org"

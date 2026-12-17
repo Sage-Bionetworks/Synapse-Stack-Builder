@@ -1,6 +1,7 @@
 package org.sagebionetworks.template.s3;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -12,6 +13,7 @@ import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyZeroInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 import static org.sagebionetworks.template.Constants.CAPABILITY_NAMED_IAM;
@@ -49,10 +51,15 @@ import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.AbortIncompleteMultipartUpload;
 import software.amazon.awssdk.services.s3.model.BucketLifecycleConfiguration;
+import software.amazon.awssdk.services.s3.model.CORSConfiguration;
+import software.amazon.awssdk.services.s3.model.CORSRule;
 import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 import software.amazon.awssdk.services.s3.model.DeleteBucketInventoryConfigurationRequest;
 import software.amazon.awssdk.services.s3.model.Event;
+import software.amazon.awssdk.services.s3.model.EventBridgeConfiguration;
 import software.amazon.awssdk.services.s3.model.ExpirationStatus;
+import software.amazon.awssdk.services.s3.model.GetBucketCorsRequest;
+import software.amazon.awssdk.services.s3.model.GetBucketCorsResponse;
 import software.amazon.awssdk.services.s3.model.GetBucketEncryptionRequest;
 import software.amazon.awssdk.services.s3.model.GetBucketIntelligentTieringConfigurationRequest;
 import software.amazon.awssdk.services.s3.model.GetBucketIntelligentTieringConfigurationResponse;
@@ -68,7 +75,6 @@ import software.amazon.awssdk.services.s3.model.IntelligentTieringAccessTier;
 import software.amazon.awssdk.services.s3.model.IntelligentTieringConfiguration;
 import software.amazon.awssdk.services.s3.model.InventoryConfiguration;
 import software.amazon.awssdk.services.s3.model.InventoryFrequency;
-import software.amazon.awssdk.services.s3.model.EventBridgeConfiguration;
 import software.amazon.awssdk.services.s3.model.InventoryS3BucketDestination;
 import software.amazon.awssdk.services.s3.model.LambdaFunctionConfiguration;
 import software.amazon.awssdk.services.s3.model.LifecycleExpiration;
@@ -76,6 +82,7 @@ import software.amazon.awssdk.services.s3.model.LifecycleRule;
 import software.amazon.awssdk.services.s3.model.LifecycleRuleFilter;
 import software.amazon.awssdk.services.s3.model.NotificationConfiguration;
 import software.amazon.awssdk.services.s3.model.PublicAccessBlockConfiguration;
+import software.amazon.awssdk.services.s3.model.PutBucketCorsRequest;
 import software.amazon.awssdk.services.s3.model.PutBucketEncryptionRequest;
 import software.amazon.awssdk.services.s3.model.PutBucketIntelligentTieringConfigurationRequest;
 import software.amazon.awssdk.services.s3.model.PutBucketInventoryConfigurationRequest;
@@ -256,6 +263,9 @@ public class S3BucketBuilderImplTest {
 		verify(mockS3Client, never()).putBucketInventoryConfiguration(any(PutBucketInventoryConfigurationRequest.class));
 		verify(mockS3Client, never()).deleteBucketInventoryConfiguration(any(DeleteBucketInventoryConfigurationRequest.class));
 		verify(mockS3Client, never()).putBucketPolicy(any(PutBucketPolicyRequest.class));
+		// a bucket without corsRules keeps whatever CORS it has
+		verify(mockS3Client, never()).getBucketCors(any(GetBucketCorsRequest.class));
+		verify(mockS3Client, never()).putBucketCors(any(PutBucketCorsRequest.class));
 
 	}
 	
@@ -3011,5 +3021,100 @@ public class S3BucketBuilderImplTest {
 
 		assertEquals(1, config.rules().size());
 		assertEquals(S3BucketBuilderImpl.RULE_ID_ABORT_MULTIPART_UPLOADS, config.rules().get(0).id());
+	}
+
+	private S3BucketDescriptor corsBucket() {
+		S3BucketDescriptor bucket = new S3BucketDescriptor();
+		bucket.setName("dev.bucket");
+		bucket.setCorsRules(List.of(new S3CorsRule().withId("download").withAllowedOrigins(List.of("*"))
+				.withAllowedMethods(List.of("GET", "HEAD")).withAllowedHeaders(List.of("*")).withMaxAgeSeconds(300)));
+		return bucket;
+	}
+
+	private static final CORSRule EXPECTED_CORS_RULE = CORSRule.builder().id("download").allowedOrigins("*")
+			.allowedMethods("GET", "HEAD").allowedHeaders("*").maxAgeSeconds(300).build();
+
+	private static PutBucketCorsRequest expectedPutCors(String bucketName) {
+		return PutBucketCorsRequest.builder().bucket(bucketName)
+				.corsConfiguration(CORSConfiguration.builder().corsRules(EXPECTED_CORS_RULE).build()).build();
+	}
+
+	@Test
+	public void testConfigureCorsWithNoRules() {
+		S3BucketDescriptor bucket = new S3BucketDescriptor();
+		bucket.setName("dev.bucket");
+
+		// Call under test
+		builder.configureCors(bucket);
+
+		verifyZeroInteractions(mockS3Client);
+	}
+
+	@Test
+	public void testConfigureCorsWithNoExistingConfiguration() {
+		S3BucketDescriptor bucket = corsBucket();
+		S3Exception notFound = (S3Exception) S3Exception.builder().statusCode(404).message("Not Found")
+				.awsErrorDetails(AwsErrorDetails.builder().errorCode("NoSuchCORSConfiguration").build()).build();
+		doThrow(notFound).when(mockS3Client).getBucketCors(any(GetBucketCorsRequest.class));
+
+		// Call under test
+		builder.configureCors(bucket);
+
+		verify(mockS3Client).getBucketCors(GetBucketCorsRequest.builder().bucket("dev.bucket").build());
+		verify(mockS3Client).putBucketCors(expectedPutCors("dev.bucket"));
+	}
+
+	@Test
+	public void testConfigureCorsWithSameRules() {
+		S3BucketDescriptor bucket = corsBucket();
+		when(mockS3Client.getBucketCors(any(GetBucketCorsRequest.class)))
+				.thenReturn(GetBucketCorsResponse.builder().corsRules(EXPECTED_CORS_RULE).build());
+
+		// Call under test
+		builder.configureCors(bucket);
+
+		verify(mockS3Client, never()).putBucketCors(any(PutBucketCorsRequest.class));
+	}
+
+	@Test
+	public void testConfigureCorsWithOtherRules() {
+		S3BucketDescriptor bucket = corsBucket();
+		CORSRule handSet = CORSRule.builder().allowedOrigins("*").allowedMethods("GET", "PUT", "POST", "HEAD")
+				.allowedHeaders("*").maxAgeSeconds(300).build();
+		when(mockS3Client.getBucketCors(any(GetBucketCorsRequest.class)))
+				.thenReturn(GetBucketCorsResponse.builder().corsRules(handSet).build());
+
+		// Call under test
+		builder.configureCors(bucket);
+
+		// the declared rules replace the existing ones
+		verify(mockS3Client).putBucketCors(expectedPutCors("dev.bucket"));
+	}
+
+	@Test
+	public void testConfigureCorsWithOtherError() {
+		S3BucketDescriptor bucket = corsBucket();
+		S3Exception denied = (S3Exception) S3Exception.builder().statusCode(403).message("Access Denied")
+				.awsErrorDetails(AwsErrorDetails.builder().errorCode("AccessDenied").build()).build();
+		doThrow(denied).when(mockS3Client).getBucketCors(any(GetBucketCorsRequest.class));
+
+		S3Exception thrown = assertThrows(S3Exception.class, () -> {
+			// Call under test
+			builder.configureCors(bucket);
+		});
+
+		assertEquals(denied, thrown);
+		verify(mockS3Client, never()).putBucketCors(any(PutBucketCorsRequest.class));
+	}
+
+	@Test
+	public void testToCorsRuleWithNoHeadersOrId() {
+		S3CorsRule rule = new S3CorsRule().withAllowedOrigins(List.of("https://www.synapse.org")).withAllowedMethods(List.of("GET"));
+
+		// Call under test
+		CORSRule result = S3BucketBuilderImpl.toCorsRule(rule);
+
+		assertEquals(CORSRule.builder().allowedOrigins("https://www.synapse.org").allowedMethods("GET").build(), result);
+		assertFalse(result.hasAllowedHeaders());
 	}
 }

@@ -43,10 +43,13 @@ import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.AbortIncompleteMultipartUpload;
 import software.amazon.awssdk.services.s3.model.BucketAlreadyOwnedByYouException;
 import software.amazon.awssdk.services.s3.model.BucketLifecycleConfiguration;
+import software.amazon.awssdk.services.s3.model.CORSConfiguration;
+import software.amazon.awssdk.services.s3.model.CORSRule;
 import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 import software.amazon.awssdk.services.s3.model.DeleteBucketInventoryConfigurationRequest;
 import software.amazon.awssdk.services.s3.model.Event;
 import software.amazon.awssdk.services.s3.model.ExpirationStatus;
+import software.amazon.awssdk.services.s3.model.GetBucketCorsRequest;
 import software.amazon.awssdk.services.s3.model.GetBucketEncryptionRequest;
 import software.amazon.awssdk.services.s3.model.GetBucketIntelligentTieringConfigurationRequest;
 import software.amazon.awssdk.services.s3.model.GetBucketInventoryConfigurationRequest;
@@ -71,6 +74,7 @@ import software.amazon.awssdk.services.s3.model.LifecycleRule;
 import software.amazon.awssdk.services.s3.model.LifecycleRuleFilter;
 import software.amazon.awssdk.services.s3.model.NotificationConfiguration;
 import software.amazon.awssdk.services.s3.model.PublicAccessBlockConfiguration;
+import software.amazon.awssdk.services.s3.model.PutBucketCorsRequest;
 import software.amazon.awssdk.services.s3.model.PutBucketEncryptionRequest;
 import software.amazon.awssdk.services.s3.model.PutBucketIntelligentTieringConfigurationRequest;
 import software.amazon.awssdk.services.s3.model.PutBucketInventoryConfigurationRequest;
@@ -223,6 +227,7 @@ public class S3BucketBuilderImpl implements S3BucketBuilder {
 			configureBucketLifeCycle(bucket);
 			configureIntelligentTieringArchive(bucket);
 			configureBucketNotifications(bucket, stack);
+			configureCors(bucket);
 			
 			if (bucket.isVirusScanEnabled()) {
 				virusScanEnabledBuckets.add(bucket.getName());
@@ -632,6 +637,59 @@ public class S3BucketBuilderImpl implements S3BucketBuilder {
 				.tierings(tiers)
 				.filter(filter.build())
 				.build();
+	}
+
+	/**
+	 * Make the bucket's CORS configuration exactly the bucket's declared rules. A bucket that declares no rules is left
+	 * as it is, because S3 holds one CORS configuration per bucket and some buckets get theirs from Synapse at
+	 * runtime or were set by hand.
+	 */
+	void configureCors(S3BucketDescriptor bucket) {
+		if (bucket.getCorsRules() == null) {
+			return;
+		}
+
+		List<CORSRule> desired = bucket.getCorsRules().stream().map(S3BucketBuilderImpl::toCorsRule).collect(Collectors.toList());
+
+		List<CORSRule> current;
+
+		try {
+			current = s3Client.getBucketCors(GetBucketCorsRequest.builder().bucket(bucket.getName()).build()).corsRules();
+		} catch (S3Exception e) {
+			if (404 == e.statusCode() && "NoSuchCORSConfiguration".equals(errorCode(e))) {
+				current = Collections.emptyList();
+			} else {
+				throw e;
+			}
+		}
+
+		if (desired.equals(current)) {
+			return;
+		}
+
+		if (!current.isEmpty()) {
+			LOG.warn("Replacing the CORS rules of bucket {}. Previous rules: {}", bucket.getName(), current);
+		}
+
+		LOG.info("Setting the CORS rules of bucket {} to: {}", bucket.getName(), desired);
+
+		s3Client.putBucketCors(PutBucketCorsRequest.builder()
+				.bucket(bucket.getName())
+				.corsConfiguration(CORSConfiguration.builder().corsRules(desired).build())
+				.build()
+		);
+	}
+
+	static CORSRule toCorsRule(S3CorsRule rule) {
+		CORSRule.Builder builder = CORSRule.builder()
+				.id(rule.getId())
+				.allowedOrigins(rule.getAllowedOrigins())
+				.allowedMethods(rule.getAllowedMethods())
+				.maxAgeSeconds(rule.getMaxAgeSeconds());
+		if (rule.getAllowedHeaders() != null) {
+			builder.allowedHeaders(rule.getAllowedHeaders());
+		}
+		return builder.build();
 	}
 
 	private static String errorCode(S3Exception e) {
