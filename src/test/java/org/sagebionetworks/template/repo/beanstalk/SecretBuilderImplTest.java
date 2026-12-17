@@ -1,18 +1,37 @@
 package org.sagebionetworks.template.repo.beanstalk;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_INSTANCE;
+import static org.sagebionetworks.template.Constants.PROPERTY_KEY_INSTANCE_SECRET_KEYS_CSV;
+import static org.sagebionetworks.template.Constants.PROPERTY_KEY_SECRETS_PER_INSTANCE;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_SECRET_KEYS_CSV;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_STACK;
 
+import java.io.ByteArrayInputStream;
 import java.io.UnsupportedEncodingException;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyFactory;
+import java.security.PrivateKey;
+import java.security.Signature;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
+import java.security.interfaces.ECPrivateKey;
+import java.security.interfaces.RSAPrivateKey;
+import java.security.spec.PKCS8EncodedKeySpec;
 import java.util.Base64;
+import java.util.List;
+import java.util.Optional;
 import java.util.Properties;
+import java.util.stream.Collectors;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -33,6 +52,8 @@ import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import software.amazon.awssdk.services.secretsmanager.model.GetSecretValueRequest;
 import software.amazon.awssdk.services.secretsmanager.model.GetSecretValueResponse;
+import software.amazon.awssdk.services.secretsmanager.model.PutSecretValueRequest;
+import software.amazon.awssdk.services.secretsmanager.model.ResourceNotFoundException;
 
 @RunWith(MockitoJUnitRunner.class)
 public class SecretBuilderImplTest {
@@ -179,6 +200,133 @@ public class SecretBuilderImplTest {
 		assertEquals(expectedS3Key, bundle.getKey());
 	}
 	
+	@Test
+	public void testGetInstanceSecretKeysWithPerInstanceUnset() {
+		when(mockConfig.getOptionalProperty(PROPERTY_KEY_SECRETS_PER_INSTANCE)).thenReturn(Optional.empty());
+		// call under test
+		List<String> keys = builder.getInstanceSecretKeys();
+		assertEquals(List.of(), keys);
+		verify(mockConfig, never()).getCommaSeparatedProperty(PROPERTY_KEY_INSTANCE_SECRET_KEYS_CSV);
+	}
+
+	@Test
+	public void testGetInstanceSecretKeysWithPerInstanceFalse() {
+		when(mockConfig.getOptionalProperty(PROPERTY_KEY_SECRETS_PER_INSTANCE)).thenReturn(Optional.of("false"));
+		// call under test
+		List<String> keys = builder.getInstanceSecretKeys();
+		assertEquals(List.of(), keys);
+		verify(mockConfig, never()).getCommaSeparatedProperty(PROPERTY_KEY_INSTANCE_SECRET_KEYS_CSV);
+	}
+
+	@Test
+	public void testGetInstanceSecretKeysWithPerInstanceTrue() {
+		when(mockConfig.getOptionalProperty(PROPERTY_KEY_SECRETS_PER_INSTANCE)).thenReturn(Optional.of("true"));
+		when(mockConfig.getCommaSeparatedProperty(PROPERTY_KEY_INSTANCE_SECRET_KEYS_CSV))
+				.thenReturn(new String[] { key, "org.sagebionetworks.other.key" });
+		// call under test
+		List<String> keys = builder.getInstanceSecretKeys();
+		assertEquals(List.of(key, "org.sagebionetworks.other.key"), keys);
+	}
+
+	@Test
+	public void testGetInstanceSecretId() {
+		// call under test
+		String secretId = builder.getInstanceSecretId(key);
+		assertEquals("dev.299.org.sagebionetworks.some.key", secretId);
+	}
+
+	@Test
+	public void testCreateSecretsWithPerInstanceSecrets() {
+		String instanceKey = "org.sagebionetworks.instance.key";
+		when(mockConfig.getCommaSeparatedProperty(PROPERTY_KEY_SECRET_KEYS_CSV)).thenReturn(new String[] { key, instanceKey });
+		when(mockConfig.getOptionalProperty(PROPERTY_KEY_SECRETS_PER_INSTANCE)).thenReturn(Optional.of("true"));
+		when(mockConfig.getCommaSeparatedProperty(PROPERTY_KEY_INSTANCE_SECRET_KEYS_CSV)).thenReturn(new String[] { instanceKey });
+		when(mockSecretManager.getSecretValue(GetSecretValueRequest.builder().secretId("dev.299." + instanceKey).build()))
+				.thenReturn(GetSecretValueResponse.builder().secretString("instance secret").build());
+		// call under test
+		SourceBundle bundle = builder.createSecrets();
+		assertEquals(new SourceBundle(s3Bucket, expectedS3Key), bundle);
+		verify(mockSecretManager, times(2)).getSecretValue(secretRequestCaptor.capture());
+		assertEquals(List.of("dev." + key, "dev.299." + instanceKey),
+				secretRequestCaptor.getAllValues().stream().map(GetSecretValueRequest::secretId).collect(Collectors.toList()));
+		verify(mockKeyManager, times(2)).encrypt(encryptRequestCaptor.capture());
+		assertEquals(List.of(secretString, "instance secret"), encryptRequestCaptor.getAllValues().stream()
+				.map(r -> r.plaintext().asUtf8String()).collect(Collectors.toList()));
+		verify(mockSecretManager, never()).putSecretValue(any(PutSecretValueRequest.class));
+	}
+
+	@Test
+	public void testGetInstanceSecretValueWithValue() {
+		// call under test
+		String value = builder.getInstanceSecretValue(key);
+		assertEquals(secretString, value);
+		verify(mockSecretManager).getSecretValue(GetSecretValueRequest.builder().secretId("dev.299." + key).build());
+		verify(mockSecretManager, never()).putSecretValue(any(PutSecretValueRequest.class));
+	}
+
+	@Test
+	public void testGetInstanceSecretValueWithNoValueYet() {
+		when(mockSecretManager.getSecretValue(any(GetSecretValueRequest.class)))
+				.thenThrow(ResourceNotFoundException.builder().message("no value for AWSCURRENT").build());
+		// call under test
+		String value = builder.getInstanceSecretValue(key);
+		assertTrue(value, value.matches("[0-9a-f]{64}"));
+		verify(mockSecretManager)
+				.putSecretValue(PutSecretValueRequest.builder().secretId("dev.299." + key).secretString(value).build());
+	}
+
+	@Test
+	public void testGenerateInstanceSecretValueWithRandomValue() {
+		// call under test
+		String first = builder.generateInstanceSecretValue(key);
+		String second = builder.generateInstanceSecretValue(key);
+		assertTrue(first, first.matches("[0-9a-f]{64}"));
+		assertNotEquals(first, second);
+	}
+
+	@Test
+	public void testGenerateInstanceSecretValueWithOidcKey() throws Exception {
+		// call under test
+		String value = builder.generateInstanceSecretValue(SecretBuilderImpl.OIDC_SIGNATURE_RSA_PRIVATE_KEYS);
+		RSAPrivateKey privateKey = (RSAPrivateKey) KeyFactory.getInstance("RSA")
+				.generatePrivate(new PKCS8EncodedKeySpec(Base64.getDecoder().decode(value)));
+		assertEquals(2048, privateKey.getModulus().bitLength());
+	}
+
+	@Test
+	public void testGenerateInstanceSecretValueWithDockerPrivateKey() throws Exception {
+		// call under test
+		String value = builder.generateInstanceSecretValue(SecretBuilderImpl.DOCKER_AUTHORIZATION_PRIVATE_KEY);
+		ECPrivateKey privateKey = (ECPrivateKey) KeyFactory.getInstance("EC")
+				.generatePrivate(new PKCS8EncodedKeySpec(Base64.getDecoder().decode(value)));
+		assertEquals(256, privateKey.getParams().getCurve().getField().getFieldSize());
+	}
+
+	@Test
+	public void testGenerateInstanceSecretValueWithDockerCertificate() throws Exception {
+		String privateKeyValue = SecretBuilderImpl.generateBase64PrivateKey("EC", 256);
+		when(mockSecretManager.getSecretValue(GetSecretValueRequest.builder()
+				.secretId("dev.299." + SecretBuilderImpl.DOCKER_AUTHORIZATION_PRIVATE_KEY).build()))
+				.thenReturn(GetSecretValueResponse.builder().secretString(privateKeyValue).build());
+		// call under test
+		String value = builder.generateInstanceSecretValue(SecretBuilderImpl.DOCKER_AUTHORIZATION_CERTIFICATE);
+		X509Certificate certificate = (X509Certificate) CertificateFactory.getInstance("X.509")
+				.generateCertificate(new ByteArrayInputStream(Base64.getDecoder().decode(value)));
+		PrivateKey privateKey = KeyFactory.getInstance("EC")
+				.generatePrivate(new PKCS8EncodedKeySpec(Base64.getDecoder().decode(privateKeyValue)));
+		byte[] data = "signed by the stored private key".getBytes(StandardCharsets.UTF_8);
+		Signature signer = Signature.getInstance("SHA256withECDSA");
+		signer.initSign(privateKey);
+		signer.update(data);
+		byte[] signature = signer.sign();
+		Signature verifier = Signature.getInstance("SHA256withECDSA");
+		verifier.initVerify(certificate.getPublicKey());
+		verifier.update(data);
+		assertTrue(verifier.verify(signature));
+		certificate.verify(certificate.getPublicKey());
+		verify(mockSecretManager, never()).putSecretValue(any(PutSecretValueRequest.class));
+	}
+
 	/**
 	 * Convert a byte buffer to a string.
 	 * @param byteBuffer

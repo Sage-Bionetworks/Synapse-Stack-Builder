@@ -1,12 +1,16 @@
 {
 	"AWSTemplateFormatVersion": "2010-09-09",
 	"Description": "Creates all of the shared resources for ${stack}-${instance}.",
+	#set($repositoryDatabasePasswordKey = "org.sagebionetworks.repository.database.password")
+	#set($instanceDatabasePassword = $instanceSecretKeys.contains($repositoryDatabasePasswordKey))
 	"Parameters": {
+		#if(!$instanceDatabasePassword)
 		"MySQLDatabaseMasterPassword": {
 			"Description": "The master password for the MySQL databases.",
 			"Type": "String",
 			"NoEcho": true
 		},
+		#end
 		#parse("templates/repo/time-to-live-parameter.vpt")
 	},
 	"Conditions": {
@@ -131,9 +135,14 @@
 				"EngineVersion": "8.4.8",
 				"LicenseModel": "general-public-license",
 				"MasterUsername": "${stack}${instance}user",
-				"MasterUserPassword": {
+				"MasterUserPassword":
+				#if($instanceDatabasePassword)
+					{"Fn::Join": ["", ["{{resolve:secretsmanager:", {"Ref": "${stack}${instance}${repositoryDatabasePasswordKey.replace('.', '')}Secret"}, ":SecretString}}"]]},
+				#else
+				{
 					"Ref": "MySQLDatabaseMasterPassword"
 				},
+				#end
 				"MaxAllocatedStorage": "${descriptor.maxAllocatedStorage}",
 				"MultiAZ": ${descriptor.multiAZ},
 				"PreferredBackupWindow": "3:00-6:00",
@@ -409,10 +418,13 @@
 					"arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore",
 					{
 						"Ref": "${stack}${instance}SynapesRepoWorkersServiceManagedPolicy"
-					},
+					}
+					#if($bedrockEnabled)
+					,
 					{
 						"Ref": "${stack}${instance}SynapesRepoWorkersBedrockManagedPolicy"
 					}
+					#end
 				],
 				"Policies": [
 					{
@@ -548,6 +560,31 @@
                     "Fn::ImportValue": "${vpcExportPrefix}-VPCId"
                 },
 				"SecurityGroupIngress": [
+					#if($loadBalancerIngressSecurityGroup)
+					{
+						"Description": "Allow HTTPS traffic from the ingress security group",
+						"SourceSecurityGroupId": "${loadBalancerIngressSecurityGroup}",
+						"FromPort": "443",
+						"ToPort": "443",
+						"IpProtocol": "tcp"
+					},
+					{
+						"Description": "Allow HTTPS traffic from CodeBuild",
+						"SourceSecurityGroupId": "${loadBalancerIngressCodeBuildSecurityGroup}",
+						"FromPort": "443",
+						"ToPort": "443",
+						"IpProtocol": "tcp"
+					},
+					{
+						"Description": "Allow HTTPS traffic from the instances of ${stack}${instance}",
+						"SourceSecurityGroupId": {
+							"Ref": "${stack}${instance}ServiceSecurityGroup"
+						},
+						"FromPort": "443",
+						"ToPort": "443",
+						"IpProtocol": "tcp"
+					}
+					#else
 					{
 						"Description": "Allow HTTP traffic",
 						"CidrIp": "0.0.0.0/0",
@@ -562,6 +599,7 @@
 						"ToPort": "443",
 						"IpProtocol": "tcp"
 					},
+					#end
 				],
                 "SecurityGroupEgress": [
                 	{
@@ -680,6 +718,7 @@
                             "Action": "elasticbeanstalk:*",
                             "Resource": "*"
                         },
+                         #if($gridEnabled)
                          {
                              "Effect": "Allow",
                              "Action": [
@@ -687,6 +726,8 @@
                              ],
                              "Resource": "*"
                          },
+                         #end
+                         #if($openSearchEnabled)
                          {
                              "Effect": "Allow",
                              "Action": [
@@ -718,6 +759,8 @@
                              "Action": "iam:PassRole",
                              "Resource": {"Fn::Sub": "arn:aws:iam::#[[${AWS::AccountId}]]#:role/${stack}-${instance}-synidx-bedrock-embed"}
                          },
+                         #end
+                         #if($gridEnabled)
                          {
                              "Effect": "Allow",
                              "Action": [
@@ -725,10 +768,12 @@
                              ],
                              "Resource": "*"
                          }
+                         #end
                     ]
 		        }
 		    }
         },
+        #if($bedrockEnabled)
         "${stack}${instance}SynapesRepoWorkersBedrockManagedPolicy": {
             "Type": "AWS::IAM::ManagedPolicy",
             "Properties": {
@@ -890,6 +935,7 @@
                 }
             }
          },
+        #end
         "${stack}${instance}SynapesRepoWorkersServiceRole": {
 			"Type": "AWS::IAM::Role",
 			"Properties": {
@@ -915,10 +961,13 @@
                     "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore",
                     {
                         "Ref": "${stack}${instance}SynapesRepoWorkersServiceManagedPolicy"
-                    },
+                    }
+                    #if($bedrockEnabled)
+                    ,
                     {
                         "Ref": "${stack}${instance}SynapesRepoWorkersBedrockManagedPolicy"
                     }
+                    #end
 				]
 			}
 		},
@@ -1149,6 +1198,27 @@
 				}
 			}
 		}
+		## Secrets that only this instance uses. The SecretBuilder fills each one on the first build, except
+		## the database password, which the databases need when they are created.
+		#foreach($key in $instanceSecretKeys)
+		,
+		"${stack}${instance}${key.replace('.', '')}Secret": {
+			"Type": "AWS::SecretsManager::Secret",
+			"Properties": {
+				"Name": "${stack}.${instance}.${key}",
+				"Description": "${key} of ${stack}-${instance} only",
+				"KmsKeyId": {
+					"Ref": "${stack}${instance}CMK"
+				},
+				#if($key == $repositoryDatabasePasswordKey)
+				"GenerateSecretString": {
+					"PasswordLength": 32,
+					"ExcludePunctuation": true
+				},
+				#end
+			}
+		}
+		#end
 		#parse("templates/repo/sns-and-sqs-template.json.vpt")
 		#parse("templates/repo/kinesis-log-streams.json.vpt")
 		#parse("templates/repo/step-functions-template.json.vpt")
@@ -1156,13 +1226,19 @@
 		#parse("templates/repo/web/acl/web-acl-template.json.vpt")
 		#parse("templates/repo/appconfig-template.json.vpt")
 		#parse("templates/repo/api-gateway-template.json.vpt")
+		#if($openSearchEnabled)
 		#parse("templates/repo/opensearch-template.json.vpt")
 		#parse("templates/repo/opensearch-managed-template.json.vpt")
+		#end
+		#if($bedrockEnabled)
 		${bedrock_agent_resouces}
 		${bedrock_grid_agent_resources}
 		#parse("templates/repo/agent/code-interpreter-template.json.vpt")
 		#parse("templates/repo/agent/curie-memory-template.json.vpt")
+		#end
+		#if($gridEnabled)
 		#parse("templates/repo/grid/grid-websocket.json.vpt")
+		#end
 	},
 	"Outputs": {
 		#parse("templates/repo/time-to-live-out.vpt"),
@@ -1188,12 +1264,14 @@
 				}
 			}
 		},
+		#if($openSearchEnabled)
 		"SynapseSearchIndexDomainEndpoint": {
 			"Description": "The endpoint of the SearchIndex OpenSearch domain.",
 			"Value": {
 				"Fn::GetAtt": ["SynapseSearchIndexDomain", "DomainEndpoint"]
 			}
 		},
+		#end
 		#if($deploymentTarget == "BEANSTALK")
 		"BeanstalkApplicationId": {
 			"Description": "The elastic bean stalk application ID",
@@ -1329,6 +1407,7 @@
 				}
 			}
 		},
+		#if($bedrockEnabled)
 		"RepoWorkersBedrockManagedPolicyArn": {
 			"Description": "The ARN of the Repo/Workers Bedrock managed policy",
 			"Value": {
@@ -1351,6 +1430,7 @@
 				}
 			}
 		},
+		#end
 		"RepoWorkersEcsTaskRoleArn": {
 			"Description": "The ARN of the Repo/Workers ECS task role",
 			"Value": {
@@ -1462,6 +1542,7 @@
 				}
 			}
 		}
+		#if($bedrockEnabled)
 		,"${stack}${instance}CodeInterpreterId": {
 			"Description": "The ID of the custom code interpreter for agent sessions.",
 			"Value": {
@@ -1506,6 +1587,7 @@
 				}
 			}
 		}
+		#end
 		#foreach( $descriptor in ${databaseDescriptors} )
 		,
 		"${descriptor.resourceName}Endpoint": {

@@ -1,5 +1,7 @@
 package org.sagebionetworks.template.repo.beanstalk;
 
+import java.util.List;
+
 /**
  * Abstraction for creating secrets used to launch a stack.
  *
@@ -32,4 +34,12 @@ public interface SecretBuilder {
 	 * @return
 	 */
 	public String getIdGeneratorPassword();
+
+	/**
+	 * The keys of the secrets whose values are generated for this instance alone, stored in the Secrets
+	 * Manager secrets the shared-resources stack creates for them.
+	 * 
+	 * @return Empty unless the stack is configured with per-instance secrets.
+	 */
+	List<String> getInstanceSecretKeys();
 }

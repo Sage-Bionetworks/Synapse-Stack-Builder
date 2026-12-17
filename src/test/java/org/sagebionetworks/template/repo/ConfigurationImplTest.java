@@ -9,6 +9,8 @@ import static org.sagebionetworks.template.Constants.PROPERTY_KEY_REPO_RDS_MULTI
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_TABLES_RDS_ALLOCATED_STORAGE;
 import static org.sagebionetworks.template.Constants.PROPERTY_KEY_TABLES_RDS_INSTANCE_CLASS;
 
+import java.util.Optional;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -84,6 +86,33 @@ public class ConfigurationImplTest {
 		// call under test
 		String result = config.getProperty(key);
 		assertEquals(value, result);
+	}
+
+	@Test
+	public void testGetOptionalPropertyWithSetProperty() {
+		String key = "org.sagebionetworks.optional.set";
+		String value = "some value";
+		System.setProperty(key, value);
+		config = new ConfigurationImpl();
+		// call under test
+		Optional<String> result = config.getOptionalProperty(key);
+		assertEquals(Optional.of(value), result);
+	}
+
+	@Test
+	public void testGetOptionalPropertyWithUnsetProperty() {
+		// call under test
+		Optional<String> result = config.getOptionalProperty("org.sagebionetworks.optional.does.not.exist");
+		assertEquals(Optional.empty(), result);
+	}
+
+	@Test
+	public void testGetOptionalPropertyWithNullKey() {
+		String key = null;
+		assertThrows(IllegalArgumentException.class, () -> {
+			// call under test
+			config.getOptionalProperty(key);
+		});
 	}
 
 	@Test
