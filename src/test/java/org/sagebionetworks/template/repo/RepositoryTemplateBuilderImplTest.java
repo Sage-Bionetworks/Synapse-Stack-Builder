@@ -97,13 +97,23 @@ import static org.sagebionetworks.template.Constants.TEMPLATE_ECS_FARGATE_ENVIRO
 import static org.sagebionetworks.template.Constants.VPC_EXPORT_PREFIX;
 import static org.sagebionetworks.template.Constants.VPC_SUBNET_COLOR;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.io.StringWriter;
+import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.security.MessageDigest;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.stream.Collectors;
 
 import org.apache.logging.log4j.Logger;
@@ -177,6 +187,22 @@ public class RepositoryTemplateBuilderImplTest {
 	 * the template can substitute it as the elements of the DB subnet group's SubnetIds array.
 	 */
 	private static final String EXPECTED_DATABASE_SUBNETS_STRING = "\"subnet1\",\"subnet4\"";
+
+	/**
+	 * The classpath resource with the digests of the templates that buildAndDeploy() renders for a prod
+	 * stack (see assertTemplatesMatchGolden).
+	 */
+	private static final String GOLDEN_TEMPLATE_DIGESTS = "/golden/template-digests.sha256";
+
+	/**
+	 * The system property that makes the golden tests write each rendered template under
+	 * RENDERS_DIRECTORY, to diff a template change.
+	 */
+	private static final String WRITE_RENDERS_PROPERTY = "golden.writeRenders";
+
+	private static final String RENDERS_DIRECTORY = "target/golden-renders";
+
+	private static final String UUID_PATTERN = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 
 	@Mock
 	private CloudFormationClientWrapper mockCloudFormationClientWrapper;
@@ -2227,5 +2253,181 @@ public class RepositoryTemplateBuilderImplTest {
 		}
 		// The portal does not send emails so it is not given the setting
 		assertFalse(templatesByStackName.get("portal-dev-101-0").contains(optionName));
+	}
+
+	/**
+	 * Stubs everything buildAndDeploy() reads for a prod stack that builds repo, workers and portal
+	 * with the given global deployment target. Combine with setupBeanstalkEnvironments() or
+	 * setupWarBuiltEcsEnvironments() for the target.
+	 */
+	private void setupBuildAndDeployProd(DeploymentTarget globalTarget) throws InterruptedException {
+		when(config.getProperty(Constants.PROPERTY_KEY_DEPLOYMENT_BEANSTALK_OR_ECS)).thenReturn(globalTarget.name());
+		when(mockStackTagsProvider.getStackTags(config)).thenReturn(expectedTags);
+		when(config.getProperty(PROPERTY_KEY_INSTANCE)).thenReturn(instance);
+		when(config.getProperty(PROPERTY_KEY_VPC_SUBNET_COLOR)).thenReturn(vpcSubnetColor);
+		when(mockSecretBuilder.getRepositoryDatabasePassword()).thenReturn("somePassword");
+
+		when(config.getIntegerProperty(PROPERTY_KEY_REPO_RDS_ALLOCATED_STORAGE)).thenReturn(4);
+		when(config.getIntegerProperty(PROPERTY_KEY_REPO_RDS_MAX_ALLOCATED_STORAGE)).thenReturn(8);
+		when(config.getProperty(PROPERTY_KEY_REPO_RDS_INSTANCE_CLASS)).thenReturn("db.t2.small");
+		when(config.getBooleanProperty(PROPERTY_KEY_REPO_RDS_MULTI_AZ)).thenReturn(true);
+		when(config.getProperty(PROPERTY_KEY_REPO_RDS_STORAGE_TYPE)).thenReturn(DatabaseStorageType.standard.name());
+		when(config.getIntegerProperty(PROPERTY_KEY_REPO_RDS_IOPS)).thenReturn(-1);
+		when(config.getIntegerProperty(PROPERTY_KEY_REPO_RDS_THROUGHPUT)).thenReturn(-1);
+
+		when(config.getIntegerProperty(PROPERTY_KEY_TABLES_RDS_ALLOCATED_STORAGE)).thenReturn(3);
+		when(config.getIntegerProperty(PROPERTY_KEY_TABLES_RDS_MAX_ALLOCATED_STORAGE)).thenReturn(6);
+		when(config.getIntegerProperty(PROPERTY_KEY_TABLES_INSTANCE_COUNT)).thenReturn(2);
+		when(config.getProperty(PROPERTY_KEY_TABLES_RDS_INSTANCE_CLASS)).thenReturn("db.t2.micro");
+		when(config.getProperty(PROPERTY_KEY_TABLES_RDS_STORAGE_TYPE)).thenReturn(DatabaseStorageType.io1.name());
+		when(config.getIntegerProperty(PROPERTY_KEY_TABLES_RDS_IOPS)).thenReturn(1000);
+		when(config.getIntegerProperty(PROPERTY_KEY_TABLES_RDS_THROUGHPUT)).thenReturn(15000);
+
+		for (EnvironmentType type : EnvironmentType.values()) {
+			when(config.getIntegerProperty(PROPERTY_KEY_BEANSTALK_NUMBER + type.getShortName())).thenReturn(0);
+			when(config.getIntegerProperty(PROPERTY_KEY_BEANSTALK_MIN_INSTANCES + type.getShortName())).thenReturn(0);
+			when(config.getIntegerProperty(PROPERTY_KEY_BEANSTALK_MAX_INSTANCES + type.getShortName())).thenReturn(0);
+			when(config.getProperty(PROPERTY_KEY_BEANSTALK_VERSION + type.getShortName()))
+					.thenReturn("version-" + type.getShortName());
+			when(config.getProperty(PROPERTY_KEY_BEANSTALK_HEALTH_CHECK_URL + type.getShortName()))
+					.thenReturn("url-" + type.getShortName());
+			when(config.getProperty(PROPERTY_KEY_BEANSTALK_SSL_ARN + type.getShortName())).thenReturn("the:ssl:arn");
+			when(config.getProperty(PROPERTY_KEY_ROUTE_53_HOSTED_ZONE + type.getShortName())).thenReturn("synapes.org");
+		}
+
+		when(config.getProperty((PROPERTY_KEY_OAUTH_ENDPOINT))).thenReturn("https://oauthendpoint");
+		when(mockSecretBuilder.createSecrets()).thenReturn(secretsSouce);
+		when(mockSecretBuilder.getCMKAlias()).thenReturn(keyAlias);
+		when(mockCwlContextProvider.getLogDescriptors(any(EnvironmentType.class))).thenReturn(logDescriptors);
+		when(config.getProperty(PROPERTY_KEY_ENABLE_RDS_ENHANCED_MONITORING)).thenReturn("true");
+		when(config.getProperty(PROPERTY_KEY_RDS_REPO_SNAPSHOT_IDENTIFIER)).thenReturn(NOSNAPSHOT);
+		when(config.getCommaSeparatedProperty(PROPERTY_KEY_RDS_TABLES_SNAPSHOT_IDENTIFIERS))
+				.thenReturn(new String[] { NOSNAPSHOT });
+		setupDatabaseSubnets();
+		List<String> subnets = Arrays.asList("subnet1", "subnet2", "subnet4");
+		when(mockCloudFormationClientWrapper.getOutput(anyString(), anyString())).thenReturn(String.join(",", subnets));
+		configureStack("prod");
+		when(config.getProperty(PROPERTY_KEY_OPENSEARCH_INSTANCE_TYPE)).thenReturn("r6g.xlarge");
+		when(config.getProperty(PROPERTY_KEY_OPENSEARCH_MASTER_INSTANCE_TYPE)).thenReturn("m6g.large");
+		when(config.getIntegerProperty(PROPERTY_KEY_OPENSEARCH_AVAILABILITY_ZONE_COUNT)).thenReturn(2);
+		when(mockEc2ClientWrapper.getAvailableSubnetsForInstanceTypes(eq(List.of("r6g.xlarge", "m6g.large")), any(),
+				eq(2))).thenReturn(subnets);
+		when(config.getProperty(PROPERTY_KEY_DATA_CDN_PRIVATE_KEY_ID)).thenReturn("CdnPrivateKeyId");
+		when(config.getProperty(SAGEBIO_COGNITO_APP_DISCOVERY_DOCUMENT)).thenReturn("discoveryDocumentUrl");
+		when(config.getProperty(PROPERTY_KEY_DOCUSIGN_API_BASE_PATH)).thenReturn("docusignApiBasePath");
+		when(config.getProperty(PROPERTY_KEY_DOCUSIGN_OAUTH_BASE_PATH)).thenReturn("docusignOauthBasePath");
+	}
+
+	private void setupBeanstalkEnvironments() {
+		when(config.getProperty(PROPERTY_KEY_IMAGE_PIPELINE_ARN)).thenReturn(imagePipelineArn);
+		when(mockImageBuilderClient.getLatestImageIdForImagePipelineArn(imagePipelineArn)).thenReturn(imageId);
+		when(mockArtifactCopy.copyArtifactIfNeeded(any(), any(), anyInt()))
+				.thenReturn(new SourceBundle("bucket", "key-one"));
+		when(config.getProperty(PROPERTY_KEY_EC2_INSTANCE_TYPE)).thenReturn("t2.medium");
+		when(config.getIntegerProperty(PROPERTY_KEY_EC2_INSTANCE_MEMORY)).thenReturn(0);
+		when(mockElasticBeanstalkSolutionStackNameProvider.getSolutionStackName(anyString(), anyString(), anyString()))
+				.thenReturn("fake stack");
+		setupValidBeanstalkConfig();
+		when(mockEc2ClientWrapper.getAvailableSubnetsForInstanceType(anyString(), any()))
+				.thenReturn(Arrays.asList("subnet1", "subnet2", "subnet4"));
+	}
+
+	/**
+	 * Stubs the global ECS sizing, the load balancer alarms and an image build for ECS environments
+	 * that run a WAR-built image.
+	 */
+	private void setupWarBuiltEcsEnvironments() {
+		when(config.getIntegerProperty(PROPERTY_KEY_ECS_TASK_CPU)).thenReturn(8192);
+		when(config.getIntegerProperty(PROPERTY_KEY_ECS_TASK_MEMORY)).thenReturn(24576);
+		when(config.getIntegerProperty(PROPERTY_KEY_ECS_CONTAINER_PORT)).thenReturn(443);
+		when(mockLoadBalancerAlarmsConfig.getOrDefault(any(), any())).thenReturn(Collections.emptyList());
+		when(mockDockerImageBuilder.buildAndPushImage(any(), any(), anyInt(), any(), any()))
+				.thenAnswer(invocation -> "123456.dkr.ecr.us-east-1.amazonaws.com/prod-synapse-"
+						+ invocation.<EnvironmentType>getArgument(0).getShortName() + ":prod-101-"
+						+ invocation.getArgument(1) + "-" + invocation.getArgument(2));
+	}
+
+	private static Map<String, String> readGoldenDigests(String scenario) throws IOException {
+		Map<String, String> digests = new TreeMap<>();
+		try (InputStream in = RepositoryTemplateBuilderImplTest.class.getResourceAsStream(GOLDEN_TEMPLATE_DIGESTS)) {
+			for (String line : new String(in.readAllBytes(), StandardCharsets.UTF_8).split("\n")) {
+				String[] digestAndName = line.split("\\s+");
+				if (digestAndName[1].startsWith(scenario + "/")) {
+					digests.put(digestAndName[1], digestAndName[0]);
+				}
+			}
+		}
+		return digests;
+	}
+
+	/**
+	 * The SHA-256 digest of a template, after masking the UUID that BedrockGridAgentContextProvider
+	 * puts in the shared template on every render. With the system property WRITE_RENDERS_PROPERTY set
+	 * to true, the masked template is also written to RENDERS_DIRECTORY/fileName.
+	 */
+	private static String digestTemplate(String fileName, String templateBody) throws Exception {
+		byte[] template = templateBody.replaceAll(UUID_PATTERN, "UUID").getBytes(StandardCharsets.UTF_8);
+		if (Boolean.getBoolean(WRITE_RENDERS_PROPERTY)) {
+			Path render = Paths.get(RENDERS_DIRECTORY, fileName);
+			Files.createDirectories(render.getParent());
+			Files.write(render, template);
+		}
+		byte[] digest = MessageDigest.getInstance("SHA-256").digest(template);
+		return String.format("%064x", new BigInteger(1, digest));
+	}
+
+	private Map<String, String> captureTemplatesByStackName(int expectedStackCount) {
+		verify(mockCloudFormationClientWrapper, times(expectedStackCount)).createOrUpdateStack(requestCaptor.capture());
+		return requestCaptor.getAllValues().stream().collect(
+				Collectors.toMap(CreateOrUpdateStackRequest::getStackName, CreateOrUpdateStackRequest::getTemplateBody));
+	}
+
+	/**
+	 * Each template sent to CloudFormation must have the digest recorded under scenario/stack.json in
+	 * GOLDEN_TEMPLATE_DIGESTS.
+	 * <p>
+	 * To change a pinned template on purpose, run
+	 * {@code mvn test -Dtest=RepositoryTemplateBuilderImplTest -Dgolden.writeRenders=true} on the base
+	 * branch and on the change, and diff the two target/golden-renders directories. The reviewer of the
+	 * change must see that diff of the rendered JSON, because the digest file shows only new hashes.
+	 * Then record the change's digests with
+	 * {@code (cd target/golden-renders && sha256sum beanstalk/*.json ecs/*.json)}.
+	 */
+	private void assertTemplatesMatchGolden(String scenario, int expectedStackCount) throws Exception {
+		Map<String, String> actualDigests = new TreeMap<>();
+		for (Map.Entry<String, String> template : captureTemplatesByStackName(expectedStackCount).entrySet()) {
+			String fileName = scenario + "/" + template.getKey() + ".json";
+			actualDigests.put(fileName, digestTemplate(fileName, template.getValue()));
+		}
+		assertEquals(readGoldenDigests(scenario), actualDigests, "A rendered template differs from its golden digest;"
+				+ " run with -D" + WRITE_RENDERS_PROPERTY + "=true to write the renders to " + RENDERS_DIRECTORY);
+	}
+
+	/**
+	 * A prod stack on Beanstalk renders the pinned templates.
+	 */
+	@Test
+	public void testBuildAndDeployBeanstalkMatchesGolden() throws Exception {
+		setupBuildAndDeployProd(DeploymentTarget.BEANSTALK);
+		setupBeanstalkEnvironments();
+
+		// call under test
+		builder.buildAndDeploy();
+
+		assertTemplatesMatchGolden("beanstalk", 4);
+	}
+
+	/**
+	 * A prod stack on ECS with WAR-built images renders the pinned templates.
+	 */
+	@Test
+	public void testBuildAndDeployEcsMatchesGolden() throws Exception {
+		setupBuildAndDeployProd(DeploymentTarget.ECS_FARGATE);
+		setupWarBuiltEcsEnvironments();
+
+		// call under test
+		builder.buildAndDeploy();
+
+		assertTemplatesMatchGolden("ecs", 4);
 	}
 }
