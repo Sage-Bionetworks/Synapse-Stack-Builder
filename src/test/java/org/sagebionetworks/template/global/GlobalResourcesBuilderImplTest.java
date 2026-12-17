@@ -1,6 +1,7 @@
 package org.sagebionetworks.template.global;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -266,7 +267,21 @@ public class GlobalResourcesBuilderImplTest {
                 && validateRdsSnapshotCmk(stack, templateJSON)
                 && validateWebAclLogGroup(stack, templateJSON)
                 && validateRoute53QueryLogging(stack, templateJSON)
+                && validateEcrRepositories(stack, templateJSON)
         );
+    }
+
+    private boolean validateEcrRepositories(String stack, JSONObject templateJSON) {
+        final JSONObject resources = templateJSON.getJSONObject("Resources");
+        JSONObject portal = resources.getJSONObject("SynapsePortalEcrRepository").getJSONObject("Properties");
+        assertEquals(stack + "-synapse-portal", portal.getString("RepositoryName"));
+        // A deployed portal tag must keep naming the image it was deployed with
+        assertEquals("IMMUTABLE", portal.getString("ImageTagMutability"));
+        // A re-run of the same repo/workers environment re-pushes its {stack}-{instance}-{version}-{number} tag
+        for (String repository : List.of("SynapseRepoEcrRepository", "SynapseWorkersEcrRepository")) {
+            assertFalse(resources.getJSONObject(repository).getJSONObject("Properties").has("ImageTagMutability"), repository);
+        }
+        return true;
     }
 
     private boolean validateRoute53QueryLogging(String stack, JSONObject templateJSON) {

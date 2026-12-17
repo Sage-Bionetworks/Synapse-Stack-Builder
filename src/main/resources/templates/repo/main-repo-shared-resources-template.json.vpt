@@ -360,7 +360,7 @@
 		#end
 		#end
 		,
-		#if($deploymentTarget == "BEANSTALK")
+		#if($beanstalkEnvironmentsPresent)
 		"${stack}${instance}Application": {
 			"Type": "AWS::ElasticBeanstalk::Application",
 			"Properties": {
@@ -369,7 +369,7 @@
 			}
 		},
 		#end
-		#if($deploymentTarget == "ECS_FARGATE")
+		#if($ecsEnvironmentsPresent)
 		"${stack}${instance}EcsCluster": {
 			"Type": "AWS::ECS::Cluster",
 			"Properties": {
@@ -452,13 +452,24 @@
 						}
 					]
 				},
-				"ManagedPolicyArns": [
-					"arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore",
-					{
-						"Ref": "${stack}${instance}SynapesPortalServiceManagedPolicy"
-					}
-				],
 				"Policies": [
+					{
+						"PolicyName": "${stack}-${instance}-portal-ecs-appconfig-policy",
+						"PolicyDocument": {
+							"Version": "2012-10-17",
+							"Statement": [
+								{
+									"Effect": "Allow",
+									"Action": ["appconfig:StartConfigurationSession", "appconfig:GetLatestConfiguration"],
+									"Resource": [
+										{
+											"Fn::Sub": "arn:aws:appconfig:#[[${AWS::Region}:${AWS::AccountId}]]#:application/*/environment/*/configuration/*"
+										}
+									]
+								}
+							]
+						}
+					},
 					{
 						"PolicyName": "${stack}-${instance}-portal-ecs-exec-policy",
 						"PolicyDocument": {
@@ -473,6 +484,19 @@
 										"ssmmessages:OpenDataChannel"
 									],
 									"Resource": "*"
+								},
+								## ECS Exec logs each session to the container's awslogs group (/ecs/<environment>/application) with the task role
+								{
+									"Effect": "Allow",
+									"Action": ["logs:DescribeLogGroups"],
+									"Resource": "*"
+								},
+								{
+									"Effect": "Allow",
+									"Action": ["logs:CreateLogStream", "logs:DescribeLogStreams", "logs:PutLogEvents"],
+									"Resource": {
+										"Fn::Sub": "arn:aws:logs:#[[${AWS::Region}:${AWS::AccountId}]]#:log-group:/ecs/portal-${stack}-${instance}-*:*"
+									}
 								}
 							]
 						}
@@ -519,6 +543,21 @@
 						"ToPort": "443",
 						"IpProtocol": "tcp"
 					}
+					## Prebuilt-image container ports from the load balancers only. 443 is open above already.
+					#foreach($port in $prebuiltImageContainerPorts)
+					#if($port != 443)
+					,
+					{
+						"Description": "Allow the load balancers to reach prebuilt-image containers on port ${port}",
+						"SourceSecurityGroupId": {
+							"Fn::GetAtt": ["${stack}${instance}LoadBalancerSecurityGroup", "GroupId"]
+						},
+						"FromPort": "${port}",
+						"ToPort": "${port}",
+						"IpProtocol": "tcp"
+					}
+					#end
+					#end
 				],
                 "SecurityGroupEgress": [{
                     "CidrIp": "0.0.0.0/0",
@@ -578,6 +617,21 @@
 						"ToPort": "443",
 						"IpProtocol": "tcp"
 					}
+					## 443 is open above already.
+					#foreach($port in $prebuiltImageContainerPorts)
+					#if($port != 443)
+					,
+					{
+						"Description": "Allow traffic to prebuilt-image containers on port ${port} in the ${subnetGroupColor} subnets",
+						"CidrIp": {
+							"Fn::ImportValue": "${vpcExportPrefix}-private-subnets-${subnetGroupColor}-CIDR"
+						},
+						"FromPort": "${port}",
+						"ToPort": "${port}",
+						"IpProtocol": "tcp"
+					}
+					#end
+					#end
                 ],
                 "Tags": [
 					{
@@ -1025,7 +1079,7 @@
 									#if(${stack} == 'dev')
 										{ "Ref": "AWS::AccountId" }
 									#else
-										#if($deploymentTarget == "ECS_FARGATE")
+										#if($repositoryAndWorkersDeploymentTarget == "ECS_FARGATE")
 											{ "Fn::GetAtt": ["${stack}${instance}SynapesRepoWorkersEcsTaskRole", "Arn"] }
 										#else
 											{ "Fn::GetAtt": ["${stack}${instance}SynapesRepoWorkersServiceRole", "Arn"] }
@@ -1079,7 +1133,7 @@
 		},
 		"${stack}${instance}CMK": {
 			"Type": "AWS::KMS::Key",
-			"DependsOn":[#if($deploymentTarget == "ECS_FARGATE")"${stack}${instance}SynapesRepoWorkersEcsTaskRole"#else"${stack}${instance}SynapesRepoWorkersServiceRole"#end],
+			"DependsOn":[#if($repositoryAndWorkersDeploymentTarget == "ECS_FARGATE")"${stack}${instance}SynapesRepoWorkersEcsTaskRole"#else"${stack}${instance}SynapesRepoWorkersServiceRole"#end],
 			"Properties": {
 				"Description": "The master encryption key for ${stack}-${instance}",
 				"EnableKeyRotation": true,
@@ -1103,9 +1157,8 @@
                                         { "Fn::Sub": "arn:aws:iam::#[[${AWS::AccountId}]]#:root" },
                                         { "Fn::ImportValue": "us-east-1-synapse-${stack}-cmk-SynapseDeploymentRoleArn"},
                                         { "Fn::Sub": "arn:aws:iam::#[[${AWS::AccountId}]]#:role/*-CodeBuildServiceRole" },
-                                        #if($deploymentTarget == "ECS_FARGATE")
+                                        #if($repositoryAndWorkersDeploymentTarget == "ECS_FARGATE")
                                         { "Fn::GetAtt": ["${stack}${instance}SynapesRepoWorkersEcsTaskRole", "Arn"] },
-                                        { "Fn::GetAtt": ["${stack}${instance}SynapesPortalEcsTaskRole", "Arn"] },
                                         #else
                                         { "Fn::GetAtt": [ "${stack}${instance}SynapesRepoWorkersServiceRole", "Arn"] },
                                         #end
@@ -1194,7 +1247,7 @@
 				"Fn::GetAtt": ["SynapseSearchIndexDomain", "DomainEndpoint"]
 			}
 		},
-		#if($deploymentTarget == "BEANSTALK")
+		#if($beanstalkEnvironmentsPresent)
 		"BeanstalkApplicationId": {
 			"Description": "The elastic bean stalk application ID",
 			"Value": {
@@ -1240,7 +1293,7 @@
 				}
 			}
 		},
-		#if($deploymentTarget == "ECS_FARGATE")
+		#if($ecsEnvironmentsPresent)
 		"EcsClusterArn": {
 			"Description": "The ARN of the ECS Cluster",
 			"Value": {

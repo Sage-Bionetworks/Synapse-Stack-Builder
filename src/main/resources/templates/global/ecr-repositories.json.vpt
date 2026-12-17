@@ -27,6 +27,7 @@
 			"Type": "AWS::ECR::Repository",
 			"Properties": {
 				"RepositoryName": "${stack}-synapse-portal",
+				"ImageTagMutability": "IMMUTABLE",
 				"ImageScanningConfiguration": {
 					"ScanOnPush": true
 				},

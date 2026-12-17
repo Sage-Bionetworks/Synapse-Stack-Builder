@@ -333,18 +333,30 @@ public class Constants {
 	public static final String PROPERTY_KEY_DOCS_SOURCE_BUCKET = "org.sagebionetworks.docs.source";
 	public static final String PROPERTY_KEY_DOCS_DESTINATION_BUCKET = "org.sagebionetworks.docs.destination";
 
-	// ECS Fargate deployment properties
+	// ECS Fargate deployment properties. A *_PER_TYPE key is suffixed with EnvironmentType.getShortName().
 	public static final String PROPERTY_KEY_DEPLOYMENT_BEANSTALK_OR_ECS = "org.sagebionetworks.deployment.target";
+	public static final String PROPERTY_KEY_DEPLOYMENT_TARGET_PER_TYPE = PROPERTY_KEY_DEPLOYMENT_BEANSTALK_OR_ECS + ".";
 	public static final String PROPERTY_KEY_ECS_TASK_CPU = "org.sagebionetworks.ecs.task.cpu";
 	public static final String PROPERTY_KEY_ECS_TASK_MEMORY = "org.sagebionetworks.ecs.task.memory";
 	public static final String PROPERTY_KEY_ECS_CONTAINER_PORT = "org.sagebionetworks.ecs.container.port";
+	// Read for a prebuilt image only, before the global key
+	public static final String PROPERTY_KEY_ECS_TASK_CPU_PER_TYPE = PROPERTY_KEY_ECS_TASK_CPU + ".";
+	public static final String PROPERTY_KEY_ECS_TASK_MEMORY_PER_TYPE = PROPERTY_KEY_ECS_TASK_MEMORY + ".";
+	public static final String PROPERTY_KEY_ECS_CONTAINER_PORT_PER_TYPE = PROPERTY_KEY_ECS_CONTAINER_PORT + ".";
+	// Read for a prebuilt image only, before PROPERTY_KEY_BEANSTALK_HEALTH_CHECK_URL
+	public static final String PROPERTY_KEY_ECS_HEALTH_CHECK_URL_PER_TYPE = "org.sagebionetworks.ecs.health.check.url.";
+	// The tag of an image already pushed to the portal's ECR repository
+	public static final String PROPERTY_KEY_ECS_IMAGE_TAG_PORTAL = "org.sagebionetworks.ecs.image.tag.portal";
 
 	// ECS template
 	public static final String TEMPLATE_ECS_FARGATE_ENVIRONMENT = "templates/repo/ecs-fargate-template.json.vpt";
 
 	// ECS context keys
 	public static final double ECS_JVM_MEMORY_FRACTION = 0.50;
-	public static final String DEPLOYMENT_TARGET = "deploymentTarget";
+	public static final String REPOSITORY_AND_WORKERS_DEPLOYMENT_TARGET = "repositoryAndWorkersDeploymentTarget";
+	public static final String BEANSTALK_ENVIRONMENTS_PRESENT = "beanstalkEnvironmentsPresent";
+	public static final String ECS_ENVIRONMENTS_PRESENT = "ecsEnvironmentsPresent";
+	public static final String PREBUILT_IMAGE_CONTAINER_PORTS = "prebuiltImageContainerPorts";
 
 	public static final String MACHINE_TYPES = "machineTypes";
 	public static final String POOL_TYPES = "poolTypes";
