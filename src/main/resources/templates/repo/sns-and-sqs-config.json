@@ -629,6 +629,12 @@
 			],
 			"messageVisibilityTimeoutSec": 600,
 			"oldestMessageInQueueAlarmThresholdSec": 2
+		},
+		{
+			"queueName": "TASK_SUBMISSION",
+			"subscribedTopicNames": [
+			],
+			"messageVisibilityTimeoutSec": 600
 		}
 	]
 }
